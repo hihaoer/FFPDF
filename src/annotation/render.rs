@@ -12,7 +12,8 @@ use super::bubble;
 use super::geometry::{PageView, PaperFrame, VisPoint};
 use super::interaction::{bubble_tail_info, live_bubble_edit_rect, type_widget_info};
 use super::model::{
-    Annotation, PageSourceId, Shape, TextKind, layout_text_paragraphs, rgba_with_opacity,
+    Annotation, PageSourceId, Shape, TextKind, TextMarkupKind, layout_text_paragraphs,
+    rgba_with_opacity,
 };
 use super::paths;
 use super::state::AnnotationState;
@@ -374,7 +375,7 @@ fn draw_selection_overlay_local(
             let bounds = ann.visual_bounds(tf, page_points);
             draw_eight_handle_box(frame, bounds, tf, outline_stroke);
         }
-        Shape::Highlight { quads } => {
+        Shape::Highlight { quads, .. } => {
             let unit_px = tf.stroke_px(1.0);
             for (a, b) in quads {
                 let (rect, radius) = paths::highlight_quad_screen(*a, *b, tf, unit_px);
@@ -617,13 +618,60 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
             });
             frame.fill(&head, stroke_color);
         }
-        Shape::Highlight { quads } => {
+        Shape::Highlight { quads, kind } => {
             for (a, b) in quads {
                 let (rect, radius) = paths::highlight_quad_screen(*a, *b, tf, unit_px);
                 if rect.width < 0.5 || rect.height < 0.5 {
                     continue;
                 }
-                frame.fill(&rounded_rect_path(rect, radius), stroke_color);
+                match kind {
+                    TextMarkupKind::Highlight => {
+                        frame.fill(&rounded_rect_path(rect, radius), stroke_color);
+                    }
+                    TextMarkupKind::Underline => {
+                        let y = rect.y + rect.height - unit_px * 0.8;
+                        let line_w = (1.5 * unit_px).max(1.0);
+                        frame.stroke(
+                            &Path::line(Point::new(rect.x, y), Point::new(rect.x + rect.width, y)),
+                            Stroke::default()
+                                .with_width(line_w)
+                                .with_color(stroke_color)
+                                .with_line_cap(LineCap::Round),
+                        );
+                    }
+                    TextMarkupKind::Squiggly => {
+                        let y = rect.y + rect.height - unit_px * 0.6;
+                        let line_w = (1.35 * unit_px).max(1.0);
+                        let path = paths::canvas_path(|sink| {
+                            paths::emit_squiggly_line(
+                                sink,
+                                rect.x,
+                                rect.x + rect.width,
+                                y,
+                                unit_px,
+                            );
+                        });
+                        frame.stroke(
+                            &path,
+                            Stroke::default()
+                                .with_width(line_w)
+                                .with_color(stroke_color)
+                                .with_line_cap(LineCap::Round)
+                                .with_line_join(LineJoin::Round),
+                        );
+                    }
+                    TextMarkupKind::Strikeout => {
+                        let y = rect.y + rect.height * 0.52;
+                        let line_w = (1.5 * unit_px).max(1.0);
+                        frame.stroke(
+                            &Path::line(Point::new(rect.x, y), Point::new(rect.x + rect.width, y)),
+                            Stroke::default()
+                                .with_width(line_w)
+                                .with_color(stroke_color)
+                                .with_line_cap(LineCap::Round),
+                        );
+                    }
+                }
             }
         }
         Shape::Freehand { points } => {

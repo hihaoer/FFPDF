@@ -152,6 +152,7 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
                 queue.search = None;
                 queue.edit = None;
                 queue.import = None;
+                queue.outline = None;
                 queue.jobs.clear();
                 false
             }
@@ -173,6 +174,7 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
             pages: VecDeque::new(),
             document,
             modified: source_baseline.is_some(),
+            outline_dirty: false,
             source_baseline,
             parsed: 0,
             scratch: None,
@@ -291,6 +293,7 @@ fn next_open(shared: &Shared) -> Option<Open> {
         queue.search = None;
         queue.edit = None;
         queue.import = None;
+        queue.outline = None;
         queue.jobs.clear();
 
         queue = shared.wake.wait(queue).ok()?;
@@ -328,7 +331,7 @@ fn describe_open_error(error: &PdfiumError) -> String {
 }
 
 fn describe(document: &PdfDocument, id: u64, path: &Path) -> DocInfo {
-    let pages = document
+    let pages: Vec<PageSize> = document
         .pages()
         .page_sizes()
         .unwrap_or_default()
@@ -351,9 +354,10 @@ fn describe(document: &PdfDocument, id: u64, path: &Path) -> DocInfo {
         .unwrap_or_default();
 
     let mut outline = Vec::new();
+    let page_heights: Vec<f32> = pages.iter().map(|p| p.height).collect();
 
     if let Some(root) = document.bookmarks().root() {
-        collect_outline(root, 0, &mut outline);
+        collect_outline(root, 0, &page_heights, &mut outline);
     }
 
     DocInfo {
@@ -365,7 +369,12 @@ fn describe(document: &PdfDocument, id: u64, path: &Path) -> DocInfo {
     }
 }
 
-fn collect_outline(first: PdfBookmark, depth: u16, out: &mut Vec<OutlineItem>) {
+pub(super) fn collect_outline(
+    first: PdfBookmark,
+    depth: u16,
+    page_heights: &[f32],
+    out: &mut Vec<OutlineItem>,
+) {
     let mut next = Some(first);
 
     while let Some(bookmark) = next {
@@ -373,20 +382,41 @@ fn collect_outline(first: PdfBookmark, depth: u16, out: &mut Vec<OutlineItem>) {
             return;
         }
 
+        let (page, top) = match bookmark.destination() {
+            Some(destination) => {
+                let page = destination.page_index().ok().map(|index| index as u32);
+                let top = page.and_then(|slot| {
+                    let height = *page_heights.get(slot as usize)?;
+                    let pdf_y = match destination.view_settings().ok()? {
+                        PdfDestinationViewSettings::SpecificCoordinatesAndZoom(_, top, _)
+                        | PdfDestinationViewSettings::FitPageHorizontallyToWindow(top)
+                        | PdfDestinationViewSettings::FitBoundsHorizontallyToWindow(top) => {
+                            top.map(|top| top.value)
+                        }
+                        PdfDestinationViewSettings::FitPageToRectangle(rect) => {
+                            Some(rect.top().value)
+                        }
+                        _ => None,
+                    }?;
+                    Some((height - pdf_y).clamp(0.0, height))
+                });
+                (page, top)
+            }
+            None => (None, None),
+        };
+
         out.push(OutlineItem {
             title: bookmark
                 .title()
                 .map(|title| title.split_whitespace().collect::<Vec<_>>().join(" "))
                 .unwrap_or_default(),
             depth,
-            page: bookmark
-                .destination()
-                .and_then(|destination| destination.page_index().ok())
-                .map(|index| index as u32),
+            page,
+            top,
         });
 
         if let Some(child) = bookmark.first_child() {
-            collect_outline(child, depth + 1, out);
+            collect_outline(child, depth + 1, page_heights, out);
         }
 
         next = bookmark.next_sibling();
@@ -426,6 +456,7 @@ enum Task {
     SearchStep,
     Edit((u64, EditRequest)),
     Import((u64, ImportRequest)),
+    SetOutline((u64, Vec<OutlineItem>)),
     Start(Job),
     Step,
 }
@@ -512,6 +543,7 @@ struct Session<'s, 'p> {
     document: PdfDocument<'p>,
     source_baseline: Option<PdfDocument<'p>>,
     modified: bool,
+    outline_dirty: bool,
     /// Pages parsed through `document` since it was opened.
     parsed: u32,
     /// A second handle on the file, for work that walks the whole document.
@@ -627,6 +659,9 @@ impl<'p> Session<'_, 'p> {
                         break Task::Step;
                     }
 
+                    if let Some(outline) = queue.outline.take() {
+                        break Task::SetOutline(outline);
+                    }
                     if let Some(import) = queue.import.take() {
                         break Task::Import(import);
                     }
@@ -686,6 +721,7 @@ impl<'p> Session<'_, 'p> {
                 Task::SearchStep => self.search_step(),
                 Task::Edit(edit) => self.apply_edit(edit),
                 Task::Import(import) => self.import_pages(import),
+                Task::SetOutline((doc, outline)) => self.set_outline(doc, outline),
                 Task::Start(job) => self.start(job),
                 Task::Step => self.step(),
             }

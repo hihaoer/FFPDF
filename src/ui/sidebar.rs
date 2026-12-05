@@ -535,17 +535,29 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
 
     let body: Element<'_, Message> = match (app.tab.viewer.document(), state.tab) {
         (None, _) => empty(palette, lang.pick("尚未打开文档", "No document open")),
-        (Some(doc), Tab::Outline) if doc.outline.is_empty() => empty(
-            palette,
-            lang.pick("此文档没有书签", "No bookmarks in this document"),
-        ),
+        (Some(doc), Tab::Outline) if doc.outline.is_empty() => column![
+            outline_add_bar(palette, lang),
+            empty(
+                palette,
+                lang.pick("此文档没有书签", "No bookmarks in this document"),
+            ),
+        ]
+        .width(Fill)
+        .height(Fill)
+        .into(),
         (Some(doc), Tab::Outline) => {
             let active = state.active_row();
 
-            list(state, palette, state.rows.len(), |row| {
-                let index = state.rows[row];
-                outline_row(state, palette, doc, index, active == Some(index))
-            })
+            column![
+                outline_add_bar(palette, lang),
+                list(state, palette, state.rows.len(), |row| {
+                    let index = state.rows[row];
+                    outline_row(state, palette, lang, doc, index, active == Some(index))
+                }),
+            ]
+            .width(Fill)
+            .height(Fill)
+            .into()
         }
         (Some(_), Tab::Pages) => pages_view(app, width),
     };
@@ -1060,9 +1072,37 @@ fn list<'a>(
     super::wheel_gate::wrap(content, state.offset.clamp(0.0, maximum) - state.offset)
 }
 
+fn outline_add_bar<'a>(palette: Palette, lang: crate::i18n::Language) -> Element<'a, Message> {
+    let btn = button(
+        row![
+            Icon::BookmarkPlus.view(14.0, palette.accent),
+            text(lang.pick("添加当前页书签", "Add Current Page Bookmark"))
+                .size(theme::TEXT_SMALL)
+                .color(palette.text),
+        ]
+        .spacing(6)
+        .align_y(Center),
+    )
+    .padding([6, 10])
+    .width(Fill)
+    .on_press(Message::AddCurrentPageOutline)
+    .style(move |_, status| theme::ghost_button(palette, status, false));
+
+    container(btn)
+        .width(Fill)
+        .padding(Padding {
+            top: 4.0,
+            right: 10.0,
+            bottom: 4.0,
+            left: 10.0,
+        })
+        .into()
+}
+
 fn outline_row<'a>(
     state: &State,
     palette: Palette,
+    lang: crate::i18n::Language,
     doc: &'a DocInfo,
     index: usize,
     active: bool,
@@ -1101,21 +1141,38 @@ fn outline_row<'a>(
             .align_y(Center)
     });
 
-    button(
-        row![
-            space().width(item.depth.min(8) as f32 * 12.0),
-            disclosure,
-            label,
-        ]
-        .push(number)
-        .spacing(6)
-        .align_y(Center),
-    )
-    .padding([0, 6])
-    .width(Fill)
-    .height(OUTLINE_ROW)
-    .on_press_maybe(item.page.map(Message::GoTo))
-    .style(move |_, status| theme::row_button(palette, status, active))
+    let remove_btn = crate::ui::tip(
+        palette,
+        button(container(Icon::Close.view(11.0, palette.faint)).center(18))
+            .width(18)
+            .height(18)
+            .padding(0)
+            .on_press(Message::RemoveOutlineItem(index))
+            .style(move |_, status| theme::ghost_button(palette, status, false)),
+        lang.pick("删除书签", "Remove bookmark"),
+        tooltip::Position::Left,
+    );
+
+    row![
+        button(
+            row![
+                space().width(item.depth.min(8) as f32 * 12.0),
+                disclosure,
+                label,
+            ]
+            .push(number)
+            .spacing(6)
+            .align_y(Center),
+        )
+        .padding([0, 6])
+        .width(Fill)
+        .height(OUTLINE_ROW)
+        .on_press_maybe(item.page.map(|_| Message::GoToOutline(index)))
+        .style(move |_, status| theme::row_button(palette, status, active)),
+        remove_btn,
+    ]
+    .spacing(2)
+    .align_y(Center)
     .into()
 }
 

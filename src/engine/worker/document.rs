@@ -164,6 +164,23 @@ impl<'p> Session<'_, 'p> {
         Ok(Some(copy))
     }
 
+    pub(super) fn set_outline(&mut self, doc: u64, outline: Vec<OutlineItem>) {
+        if doc != self.info.id {
+            return;
+        }
+        let updated = DocInfo {
+            id: self.info.id,
+            path: self.info.path.clone(),
+            title: self.info.title.clone(),
+            pages: self.info.pages.clone(),
+            outline: outline.clone(),
+        };
+        self.source_outline = outline;
+        self.info = Arc::new(updated);
+        self.outline_dirty = true;
+        self.modified = true;
+    }
+
     pub(super) fn save_current(
         &mut self,
         dest: PathBuf,
@@ -180,7 +197,33 @@ impl<'p> Session<'_, 'p> {
         }
         let stamped = self.document_with_annotations(annotations.as_ref())?;
         let doc_to_save = stamped.as_ref().unwrap_or(&self.document);
-        if same_file(&dest, &self.info.path) {
+        if self.outline_dirty {
+            let raw_bytes = doc_to_save.save_to_bytes().map_err(|e| e.to_string())?;
+            let page_heights: Vec<f32> = self.info.pages.iter().map(|p| p.height).collect();
+            let final_bytes = match crate::engine::outline_pdf::write_outlines_to_pdf_bytes(
+                &raw_bytes,
+                &self.info.outline,
+                &page_heights,
+            ) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    log::warn!(
+                        "could not write PDF /Outlines via lopdf ({error}); saving without outline update"
+                    );
+                    raw_bytes
+                }
+            };
+            if same_file(&dest, &self.info.path) {
+                let temp = stage_save_bytes(&final_bytes, &dest)?;
+                drop(stamped);
+                self.replace_document(&temp, &dest)?;
+            } else {
+                atomic_write(&dest, &final_bytes).map_err(|error| match crate::i18n::current() {
+                    crate::i18n::Language::Zh => format!("无法写入 PDF：{error}"),
+                    crate::i18n::Language::En => format!("Could not write PDF: {error}"),
+                })?;
+            }
+        } else if same_file(&dest, &self.info.path) {
             let temp = stage_save(doc_to_save, &dest)?;
             drop(stamped);
             self.replace_document(&temp, &dest)?;
@@ -194,6 +237,7 @@ impl<'p> Session<'_, 'p> {
         self.info = info.clone();
         self.source_baseline = None;
         self.modified = false;
+        self.outline_dirty = false;
         Ok(info)
     }
 
@@ -593,6 +637,7 @@ pub(super) fn remap_outline(outline: &[OutlineItem], sources: &[u32]) -> Vec<Out
                 title: item.title.clone(),
                 depth: item.depth,
                 page,
+                top: item.top,
             })
         })
         .collect()
@@ -641,6 +686,38 @@ pub(super) fn same_file(left: &Path, right: &Path) -> bool {
             .ok()
             .zip(fs::canonicalize(right).ok())
             .is_some_and(|(left, right)| left == right)
+}
+
+pub(super) fn stage_save_bytes(bytes: &[u8], dest: &Path) -> Result<PathBuf, String> {
+    let (mut file, temp) =
+        create_temporary(dest, &TEMP_SEQUENCE).map_err(|error| match crate::i18n::current() {
+            crate::i18n::Language::Zh => format!("无法创建临时 PDF：{error}"),
+            crate::i18n::Language::En => format!("Could not create temporary PDF: {error}"),
+        })?;
+
+    let saved = (|| {
+        file.write_all(bytes)
+            .map_err(|error| match crate::i18n::current() {
+                crate::i18n::Language::Zh => format!("无法写入 PDF：{error}"),
+                crate::i18n::Language::En => format!("Could not write PDF: {error}"),
+            })?;
+        file.flush().map_err(|error| match crate::i18n::current() {
+            crate::i18n::Language::Zh => format!("无法刷新 PDF 文件：{error}"),
+            crate::i18n::Language::En => format!("Could not flush PDF file: {error}"),
+        })?;
+        file.sync_all()
+            .map_err(|error| match crate::i18n::current() {
+                crate::i18n::Language::Zh => format!("无法同步 PDF 文件：{error}"),
+                crate::i18n::Language::En => format!("Could not sync PDF file: {error}"),
+            })
+    })();
+
+    if saved.is_err() {
+        drop(file);
+        let _ = fs::remove_file(&temp);
+    }
+
+    saved.map(|()| temp)
 }
 
 pub(super) fn stage_save(document: &PdfDocument, dest: &Path) -> Result<PathBuf, String> {

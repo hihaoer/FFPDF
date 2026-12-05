@@ -1,6 +1,7 @@
 //! View composition: floating chrome, sidebar, page views and overlays.
 
 pub mod chrome;
+pub mod context_menu;
 pub mod crop;
 pub mod dialog;
 pub mod file_drop;
@@ -443,6 +444,13 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
 
     if app.dialog.is_some() {
         layers = layers.push(dialog::view(app, size));
+    }
+
+    if !app.immersive
+        && !app.presenting()
+        && let Some(menu) = &app.context_menu
+    {
+        layers = layers.push(context_menu::view(app, menu, size));
     }
 
     if !app.presenting()
@@ -1477,6 +1485,7 @@ mod tests {
                     title: format!("Chapter {i}"),
                     depth: 0,
                     page: Some(i % 20),
+                    top: None,
                 })
                 .collect(),
         });

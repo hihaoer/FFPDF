@@ -16,7 +16,9 @@ use super::super::interaction::{
     exceeded_move_threshold, hit_selection_handle, hit_topmost_annotation, hit_type_widget,
     push_freehand_sample,
 };
-use super::super::model::{Annotation, AnnotationId, PageSourceId, Shape, TextKind};
+use super::super::model::{
+    Annotation, AnnotationId, PageSourceId, Shape, TextKind, TextMarkupKind,
+};
 use super::super::tool::ToolId;
 use super::{AnnotationState, PointerDownOutcome, PointerUpOutcome};
 
@@ -178,7 +180,10 @@ impl AnnotationState {
                     source,
                     Annotation {
                         id: AnnotationId(0),
-                        shape: Shape::Highlight { quads },
+                        shape: Shape::Highlight {
+                            quads,
+                            kind: TextMarkupKind::Highlight,
+                        },
                         style,
                         rotation: 0.0,
                     },
@@ -211,7 +216,10 @@ impl AnnotationState {
                         source,
                         Annotation {
                             id: AnnotationId(0),
-                            shape: Shape::Highlight { quads },
+                            shape: Shape::Highlight {
+                            quads,
+                            kind: TextMarkupKind::Highlight,
+                        },
                             style,
                             rotation: 0.0,
                         },

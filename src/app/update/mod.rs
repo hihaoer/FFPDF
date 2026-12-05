@@ -98,6 +98,21 @@ impl App {
         {
             return Task::none();
         }
+        if self.context_menu.is_some()
+            && !matches!(
+                &message,
+                Message::Animate(_)
+                    | Message::Engine
+                    | Message::Tick(_)
+                    | Message::Frame(_)
+                    | Message::ToolbarHover { .. }
+                    | Message::ContextMenuAction(_)
+                    | Message::Viewer(Interaction::ContextMenu { .. })
+                    | Message::Escape
+            )
+        {
+            self.context_menu = None;
+        }
         if matches!(
             message,
             Message::Save | Message::SaveAs | Message::WindowAction(WindowAction::Close)
@@ -159,6 +174,7 @@ impl App {
             Message::Annotation(annotation_message) => {
                 self.handle_annotation_message(annotation_message)
             }
+            Message::ContextMenuAction(action) => self.handle_context_menu_action(action),
             Message::ToggleHandTool => self.handle_toggle_hand_tool(),
             Message::ToggleImmersive => {
                 self.handle_toggle_immersive();
@@ -301,6 +317,18 @@ impl App {
             Message::ToggleOutline(index) => {
                 let doc = self.document().cloned();
                 self.sidebar.toggle(doc.as_deref(), index);
+                Task::none()
+            }
+            Message::GoToOutline(index) => {
+                self.handle_go_to_outline(index);
+                Task::none()
+            }
+            Message::AddCurrentPageOutline => {
+                self.handle_add_current_page_outline();
+                Task::none()
+            }
+            Message::RemoveOutlineItem(index) => {
+                self.handle_remove_outline_item(index);
                 Task::none()
             }
             Message::GoTo(page) => {

@@ -72,6 +72,7 @@ pub(crate) struct TabSession {
     pub annotation: AnnotationState,
     pub crop: Option<ui::crop::CropSession>,
     pub hand_tool: bool,
+    pub outline_dirty: bool,
     pub page_input: String,
     pub find: Find,
     pub opening: Option<Opening>,
@@ -137,6 +138,7 @@ impl TabSession {
             annotation: AnnotationState::default(),
             crop: None,
             hand_tool: false,
+            outline_dirty: false,
             page_input: String::new(),
             find: Find::default(),
             opening: None,
@@ -155,7 +157,8 @@ impl TabSession {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.viewer.document().is_some() && (self.edits.dirty() || self.annotation.is_dirty())
+        self.viewer.document().is_some()
+            && (self.edits.dirty() || self.annotation.is_dirty() || self.outline_dirty)
     }
 
     pub fn document_path(&self) -> Option<&Path> {

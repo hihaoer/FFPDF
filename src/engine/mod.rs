@@ -8,6 +8,7 @@
 //! never started.
 
 pub mod markdown;
+mod outline_pdf;
 pub mod print;
 pub mod raster;
 pub mod table;
@@ -93,11 +94,13 @@ pub struct PageSize {
     pub height: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OutlineItem {
     pub title: String,
     pub depth: u16,
     pub page: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<f32>,
 }
 
 #[derive(Debug)]
@@ -433,6 +436,7 @@ pub(crate) struct Queue {
     pub close: bool,
     pub edit: Option<(u64, EditRequest)>,
     pub import: Option<(u64, ImportRequest)>,
+    pub outline: Option<(u64, Vec<OutlineItem>)>,
     /// The document `wanted` was drawn up for.
     pub doc: u64,
     pub wanted: Wanted,
@@ -530,6 +534,7 @@ impl Engine {
             queue.search = None;
             queue.edit = None;
             queue.import = None;
+            queue.outline = None;
             queue.jobs.clear();
         });
     }
@@ -598,6 +603,12 @@ impl Engine {
         let id = next_request_id();
         self.with_queue(|queue| queue.edit = Some((id, request)));
         id
+    }
+
+    /// Replaces the document's outline tree in the active worker session so
+    /// subsequent saves persist the updated `/Outlines` into the PDF.
+    pub fn set_outline(&self, doc: u64, outline: Vec<OutlineItem>) {
+        self.with_queue(|queue| queue.outline = Some((doc, outline)));
     }
 
     #[cfg(test)]

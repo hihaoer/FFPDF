@@ -328,6 +328,26 @@ pub fn compute_arrow(
     })
 }
 
+/// Emits a smooth horizontal squiggly underline from `x0` to `x1` along baseline `y`.
+pub fn emit_squiggly_line<S: PathSink>(sink: &mut S, x0: f32, x1: f32, y: f32, unit_px: f32) {
+    let span = x1 - x0;
+    if span < 1.0 {
+        return;
+    }
+    let half_wave = (3.0 * unit_px).max(2.0);
+    let amp = (1.5 * unit_px).max(1.0);
+    let count = (span / half_wave).round().max(1.0) as usize;
+    let step = span / count as f32;
+    sink.move_to(x0, y);
+    for i in 0..count {
+        let sx = x0 + i as f32 * step;
+        let ex = x0 + (i + 1) as f32 * step;
+        let cx = (sx + ex) * 0.5;
+        let dir = if i % 2 == 0 { -1.0 } else { 1.0 };
+        sink.quad_to(cx, y + dir * amp * 1.4, ex, y);
+    }
+}
+
 /// Computes the screen-space rectangle and corner radius for a single highlight quad,
 /// scaling optical vertical padding and corner rounding proportionally with `unit_px`.
 pub fn highlight_quad_screen(

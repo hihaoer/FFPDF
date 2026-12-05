@@ -1,0 +1,385 @@
+//! Floating right-click context menus for PDF text selection and annotations.
+
+use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
+use iced::widget::{button, column, container, mouse_area, row, space, text};
+use iced::{Border, Center, Color, Element, Fill, Padding, Point, Rectangle, Size, Vector, border, mouse};
+
+use crate::annotation::geometry::NormPoint;
+use crate::annotation::model::{AnnotationId, PageSourceId};
+use crate::app::{App, Message};
+use crate::ui::tactile;
+use crate::ui::theme::{self, Palette};
+
+/// Five curated highlight swatches matching standard PDF reader palettes:
+/// Yellow, Sky Blue, Rose Pink, Mint Green, Coral Red.
+pub const HIGHLIGHT_SWATCHES: [([f32; 4], &str, &str); 5] = [
+    ([0.992, 0.878, 0.278, 1.0], "黄色高亮", "Yellow Highlight"),
+    ([0.376, 0.647, 0.980, 1.0], "蓝色高亮", "Blue Highlight"),
+    ([0.976, 0.659, 0.831, 1.0], "粉色高亮", "Pink Highlight"),
+    ([0.525, 0.937, 0.675, 1.0], "绿色高亮", "Green Highlight"),
+    ([0.988, 0.647, 0.647, 1.0], "红色高亮", "Red Highlight"),
+];
+
+pub const UNDERLINE_COLOR: [f32; 4] = [0.220, 0.560, 0.940, 1.0];
+pub const SQUIGGLY_COLOR: [f32; 4] = [0.910, 0.300, 0.240, 1.0];
+pub const STRIKEOUT_COLOR: [f32; 4] = [0.860, 0.240, 0.240, 1.0];
+
+#[derive(Debug, Clone)]
+pub enum ContextMenu {
+    TextSelection {
+        window_at: Point,
+        selected_text: String,
+        pages: Vec<(PageSourceId, Vec<(NormPoint, NormPoint)>)>,
+        anchor_slot: u32,
+        anchor_top_pt: Option<f32>,
+        has_overlapping_markup: bool,
+    },
+    Annotation {
+        window_at: Point,
+        source: PageSourceId,
+        id: AnnotationId,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum Action {
+    Copy,
+    AddNote,
+    Highlight([f32; 4]),
+    ClearHighlight,
+    Underline,
+    Squiggly,
+    Strikeout,
+    AddOutline,
+    SearchWeb,
+    DeleteAnnotation,
+    Close,
+}
+
+fn truncate_preview(text: &str, max_chars: usize) -> String {
+    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = flat.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Element<'a, Message> {
+    let palette = app.palette;
+    let lang = app.language;
+
+    let (anchor, card_width, est_height, card): (Point, f32, f32, Element<'a, Message>) = match menu
+    {
+        ContextMenu::TextSelection {
+            window_at,
+            selected_text,
+            has_overlapping_markup,
+            ..
+        } => {
+            const WIDTH: f32 = 248.0;
+            let rule = || {
+                container(space().height(1))
+                    .width(Fill)
+                    .style(move |_| theme::rule(palette))
+            };
+
+            let mut swatch_row = row![
+                text(lang.pick("高亮", "Highlight"))
+                    .size(theme::TEXT_SMALL)
+                    .color(palette.text),
+                space().width(Fill),
+            ]
+            .spacing(6)
+            .align_y(Center);
+
+            for (rgba, zh, en) in HIGHLIGHT_SWATCHES {
+                let swatch_color = Color::from_rgb(rgba[0], rgba[1], rgba[2]);
+                let ring = Color {
+                    a: 0.22,
+                    ..palette.text
+                };
+                let dot = button(space().width(16).height(16))
+                    .width(18)
+                    .height(18)
+                    .padding(0)
+                    .on_press(Message::ContextMenuAction(Action::Highlight(rgba)))
+                    .style(move |_, status| {
+                        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                        button::Style {
+                            background: Some(swatch_color.into()),
+                            border: Border {
+                                color: if hovered { palette.accent } else { ring },
+                                width: if hovered { 1.6 } else { 1.0 },
+                                radius: border::radius(9.0),
+                            },
+                            ..button::Style::default()
+                        }
+                    });
+                swatch_row = swatch_row.push(crate::ui::tip(
+                    palette,
+                    dot,
+                    lang.pick(zh, en),
+                    iced::widget::tooltip::Position::Top,
+                ));
+            }
+
+            let clear_active = *has_overlapping_markup;
+            let clear_btn = button(
+                canvas::Canvas::new(ClearSlashIcon {
+                    ring: palette.muted,
+                    slash: Color::from_rgb(0.88, 0.26, 0.24),
+                })
+                .width(18)
+                .height(18),
+            )
+            .width(22)
+            .height(22)
+            .padding(2)
+            .on_press(Message::ContextMenuAction(Action::ClearHighlight))
+            .style(move |_, status| {
+                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(
+                        if hovered {
+                            palette.hover
+                        } else {
+                            Color::TRANSPARENT
+                        }
+                        .into(),
+                    ),
+                    border: Border {
+                        color: if clear_active || hovered {
+                            palette.accent
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                        width: if clear_active || hovered { 1.25 } else { 0.0 },
+                        radius: border::radius(6.0),
+                    },
+                    ..button::Style::default()
+                }
+            });
+            swatch_row = swatch_row.push(crate::ui::tip(
+                palette,
+                clear_btn,
+                lang.pick("清除高亮", "Clear Highlight"),
+                iced::widget::tooltip::Position::Top,
+            ));
+
+            let highlight_row = container(swatch_row).padding([5, 9]).width(Fill);
+
+            let trimmed = selected_text.trim();
+            let search_label = if trimmed.is_empty() {
+                lang.pick("网页搜索", "Search Web").to_string()
+            } else {
+                let snippet = truncate_preview(trimmed, 16);
+                match lang {
+                    crate::i18n::Language::Zh => format!("网页搜索 “{snippet}”"),
+                    crate::i18n::Language::En => format!("Search Web \"{snippet}\""),
+                }
+            };
+
+            let items = column![
+                row_action(
+                    lang.pick("复制", "Copy"),
+                    "Ctrl+C",
+                    Some(Action::Copy),
+                    palette,
+                ),
+                rule(),
+                row_action(
+                    lang.pick("增加批注", "Add Note"),
+                    "",
+                    Some(Action::AddNote),
+                    palette,
+                ),
+                highlight_row,
+                row_action(
+                    lang.pick("下划线", "Underline"),
+                    "",
+                    Some(Action::Underline),
+                    palette,
+                ),
+                row_action(
+                    lang.pick("波浪下划线", "Squiggly"),
+                    "",
+                    Some(Action::Squiggly),
+                    palette,
+                ),
+                row_action(
+                    lang.pick("删除线", "Strikeout"),
+                    "",
+                    Some(Action::Strikeout),
+                    palette,
+                ),
+                rule(),
+                row_action(
+                    lang.pick("添加到书签大纲", "Add Outline Item"),
+                    "",
+                    Some(Action::AddOutline),
+                    palette,
+                ),
+                rule(),
+                row_action_owned(
+                    search_label,
+                    "",
+                    (!trimmed.is_empty()).then_some(Action::SearchWeb),
+                    palette,
+                ),
+            ]
+            .spacing(2)
+            .width(WIDTH);
+
+            let card = container(items)
+                .padding(6)
+                .style(move |_| theme::popover(palette))
+                .into();
+            (*window_at, WIDTH + 12.0, 298.0, card)
+        }
+        ContextMenu::Annotation { window_at, .. } => {
+            const WIDTH: f32 = 176.0;
+            let items = column![row_action(
+                lang.pick("删除标注", "Delete Annotation"),
+                "Del",
+                Some(Action::DeleteAnnotation),
+                palette,
+            )]
+            .spacing(2)
+            .width(WIDTH);
+            let card = container(items)
+                .padding(6)
+                .style(move |_| theme::popover(palette))
+                .into();
+            (*window_at, WIDTH + 12.0, 52.0, card)
+        }
+    };
+
+    const MARGIN: f32 = 8.0;
+    let left = anchor
+        .x
+        .clamp(MARGIN, (window_size.width - card_width - MARGIN).max(MARGIN));
+    let top = if anchor.y + est_height + MARGIN <= window_size.height {
+        anchor.y.max(MARGIN)
+    } else {
+        (anchor.y - est_height)
+            .clamp(MARGIN, (window_size.height - est_height - MARGIN).max(MARGIN))
+    };
+
+    let backdrop = mouse_area(space().width(Fill).height(Fill))
+        .on_press(Message::ContextMenuAction(Action::Close))
+        .on_right_press(Message::ContextMenuAction(Action::Close));
+
+    let positioned = container(tactile::pop_in(Vector::new(0.0, -4.0), card))
+        .width(Fill)
+        .height(Fill)
+        .align_x(iced::Left)
+        .align_y(iced::Top)
+        .padding(Padding {
+            top,
+            left,
+            right: 0.0,
+            bottom: 0.0,
+        });
+
+    iced::widget::stack![backdrop, positioned]
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+fn row_action<'a>(
+    label: &'a str,
+    shortcut: &'a str,
+    action: Option<Action>,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let color = if action.is_some() {
+        palette.text
+    } else {
+        palette.faint
+    };
+    let mut line = row![text(label).size(theme::TEXT_SMALL).color(color)].align_y(Center);
+    if !shortcut.is_empty() {
+        line = line
+            .push(space().width(Fill))
+            .push(text(shortcut).size(11).color(palette.faint));
+    }
+    button(line)
+        .padding([6, 9])
+        .width(Fill)
+        .on_press_maybe(action.map(Message::ContextMenuAction))
+        .style(move |_, status| theme::ghost_button(palette, status, false))
+        .into()
+}
+
+fn row_action_owned<'a>(
+    label: String,
+    shortcut: &'a str,
+    action: Option<Action>,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let color = if action.is_some() {
+        palette.text
+    } else {
+        palette.faint
+    };
+    let mut line = row![
+        container(
+            text(label)
+                .size(theme::TEXT_SMALL)
+                .color(color)
+                .wrapping(text::Wrapping::None)
+        )
+        .width(Fill)
+        .clip(true)
+    ]
+    .align_y(Center);
+    if !shortcut.is_empty() {
+        line = line.push(text(shortcut).size(11).color(palette.faint));
+    }
+    button(line)
+        .padding([6, 9])
+        .width(Fill)
+        .on_press_maybe(action.map(Message::ContextMenuAction))
+        .style(move |_, status| theme::ghost_button(palette, status, false))
+        .into()
+}
+
+struct ClearSlashIcon {
+    ring: Color,
+    slash: Color,
+}
+
+impl canvas::Program<Message> for ClearSlashIcon {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let center = Point::new(bounds.width * 0.5, bounds.height * 0.5);
+        let radius = (bounds.width.min(bounds.height) * 0.5 - 1.5).max(3.0);
+
+        frame.stroke(
+            &Path::circle(center, radius),
+            Stroke::default().with_color(self.ring).with_width(1.2),
+        );
+        let offset = radius * 0.62;
+        frame.stroke(
+            &Path::line(
+                Point::new(center.x - offset, center.y + offset),
+                Point::new(center.x + offset, center.y - offset),
+            ),
+            Stroke::default().with_color(self.slash).with_width(1.5),
+        );
+        vec![frame.into_geometry()]
+    }
+}

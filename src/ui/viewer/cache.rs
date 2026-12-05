@@ -627,6 +627,59 @@ impl Viewer {
         out
     }
 
+    /// Extracts cached text covered by the active selection, joining pages with
+    /// newlines. Returns `None` if no selection exists or no touched page has
+    /// cached text yet.
+    pub fn selected_text_preview(&self) -> Option<String> {
+        let (from, to, granularity) = self.selection()?;
+        let mut out = String::new();
+        for page in from.page..=to.page {
+            if let Some(text) = self.texts.peek(&page) {
+                let piece = text.text(text::selected_range(text, page, &from, &to, granularity));
+                if !piece.is_empty() {
+                    if !out.is_empty() {
+                        out.push('\n');
+                    }
+                    out.push_str(&piece);
+                }
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// Line-aligned PDF rectangles for the current text selection on every
+    /// touched page whose text layer is cached.
+    pub fn selected_quads(&self) -> Vec<(u32, PageSize, Vec<Rect>)> {
+        let Some((from, to, granularity)) = self.selection() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for page in from.page..=to.page {
+            if let Some(text) = self.texts.peek(&page) {
+                let rects = text.rects(text::selected_range(text, page, &from, &to, granularity));
+                if !rects.is_empty() {
+                    out.push((page, self.size(page), rects));
+                }
+            }
+        }
+        out
+    }
+
+    /// Replaces the outline tree in the current `DocInfo` without invalidating
+    /// tiles, thumbnails, or scroll state.
+    pub fn update_outline(&mut self, outline: Vec<crate::engine::OutlineItem>) {
+        if let Some(doc) = &self.doc {
+            let updated = crate::engine::DocInfo {
+                id: doc.id,
+                path: doc.path.clone(),
+                title: doc.title.clone(),
+                pages: doc.pages.clone(),
+                outline,
+            };
+            self.doc = Some(Arc::new(updated));
+        }
+    }
+
     // --- Search -----------------------------------------------------------
 
     /// Forgets the matches of the last search and returns the page the next

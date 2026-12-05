@@ -1489,3 +1489,47 @@ fn dragging_annotation_across_differently_rotated_pages_preserves_visual_orienta
         view1.screen_angle(moved.rotation)
     );
 }
+
+#[test]
+fn text_markup_kinds_add_overlap_and_clear_with_undo() {
+    use super::super::model::TextMarkupKind;
+
+    let mut state = AnnotationState::default();
+    let quad_a = vec![(NormPoint::new(0.1, 0.2), NormPoint::new(0.5, 0.23))];
+    let quad_b = vec![(NormPoint::new(0.2, 0.21), NormPoint::new(0.6, 0.24))];
+    let quad_far = vec![(NormPoint::new(0.1, 0.7), NormPoint::new(0.5, 0.73))];
+
+    assert!(!state.has_overlapping_text_markup(&[(0, quad_b.clone())]));
+
+    assert!(state.add_text_markup(
+        vec![(0, quad_a.clone())],
+        TextMarkupKind::Highlight,
+        [1.0, 0.88, 0.28, 1.0],
+        0.38,
+    ));
+    assert!(state.add_text_markup(
+        vec![(0, quad_far.clone())],
+        TextMarkupKind::Squiggly,
+        [0.9, 0.3, 0.2, 1.0],
+        0.95,
+    ));
+    assert_eq!(state.total_count(), 2);
+    assert!(state.has_overlapping_text_markup(&[(0, quad_b.clone())]));
+
+    // Removing overlapping markup deletes only the intersecting highlight and leaves the distant squiggly intact.
+    assert!(state.remove_overlapping_text_markup(&[(0, quad_b.clone())]));
+    assert_eq!(state.total_count(), 1);
+    assert!(!state.has_overlapping_text_markup(&[(0, quad_b.clone())]));
+    assert!(matches!(
+        state.page_annotations(0).unwrap()[0].shape,
+        Shape::Highlight {
+            kind: TextMarkupKind::Squiggly,
+            ..
+        }
+    ));
+
+    // Undo restores the cleared highlight.
+    assert!(state.undo());
+    assert_eq!(state.total_count(), 2);
+    assert!(state.has_overlapping_text_markup(&[(0, quad_b)]));
+}

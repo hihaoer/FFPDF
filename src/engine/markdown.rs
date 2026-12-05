@@ -1272,6 +1272,7 @@ mod tests {
             title: "Results".into(),
             depth: 1,
             page: Some(0),
+            top: None,
         }];
         let pages = [page(vec![
             line("3.1 Results", 72.0, 100.0, 10.0, 0),

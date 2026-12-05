@@ -4939,3 +4939,80 @@ fn rotate_page_animation_captures_annotation_source_and_old_rotation() {
     assert!((page.old_page_points.width - sz0.width).abs() < 1e-3);
     assert!((page.old_page_points.height - sz0.height).abs() < 1e-3);
 }
+
+#[test]
+fn right_click_on_text_selection_opens_menu_and_persists_outline_and_markup() {
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some() && a.tab.viewer.is_complete()
+    });
+    // Ensure page 0 text layer is loaded before selecting.
+    app.tab.viewer.select_all();
+    settle(&mut app, |a| a.tab.viewer.selected_text_preview().is_some());
+
+    let prev_outline_len = app.document().unwrap().outline.len();
+    let _ = app.update(Message::Viewer(Interaction::ContextMenu {
+        at: Point::new(200.0, 200.0),
+        window_at: Point::new(400.0, 300.0),
+    }));
+    assert!(matches!(
+        app.context_menu,
+        Some(ui::context_menu::ContextMenu::TextSelection { .. })
+    ));
+
+    // Add selected text to outline -> marks dirty and appends outline entry.
+    let _ = app.update(Message::ContextMenuAction(
+        ui::context_menu::Action::AddOutline,
+    ));
+    assert!(app.context_menu.is_none());
+    assert!(app.is_dirty());
+    assert_eq!(app.document().unwrap().outline.len(), prev_outline_len + 1);
+    let added_title = app.document().unwrap().outline.last().unwrap().title.clone();
+    assert!(!added_title.is_empty());
+
+    // Re-select and apply underline markup via context menu.
+    app.tab.viewer.select_all();
+    let _ = app.update(Message::Viewer(Interaction::ContextMenu {
+        at: Point::new(200.0, 200.0),
+        window_at: Point::new(400.0, 300.0),
+    }));
+    let _ = app.update(Message::ContextMenuAction(
+        ui::context_menu::Action::Underline,
+    ));
+    assert!(app.tab.annotation.has_any_annotations());
+
+    // Save to a temporary PDF and verify the new outline survives a fresh open!
+    let saved = std::env::temp_dir().join(format!(
+        "folio-outline-persist-{}.pdf",
+        std::process::id()
+    ));
+    let doc_id = app.document().unwrap().id;
+    let _ = app.update(Message::SaveTo {
+        doc: doc_id,
+        serial: app.jobs.dialog_serial,
+        path: Some(saved.clone()),
+    });
+    settle(&mut app, |a| !a.document_busy() && !a.is_dirty());
+    assert!(saved.is_file());
+
+    let (mut reopened, _) = App::boot(Options {
+        file: Some(saved.clone()),
+        ..Options::default()
+    });
+    settle(&mut reopened, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
+    assert!(
+        reopened
+            .document()
+            .unwrap()
+            .outline
+            .iter()
+            .any(|item| item.title == added_title),
+        "expected saved outline item {added_title:?} after reopening PDF"
+    );
+    let _ = std::fs::remove_file(saved);
+}

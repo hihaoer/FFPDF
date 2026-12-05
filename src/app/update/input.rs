@@ -225,18 +225,14 @@ impl App {
                     self.refresh_page_input();
                     self.sync_active_tab_slot();
                 }
-                if !self.presenting() && self.tab.annotation.mode_open {
-                    // VectorCraft `text.rs`: clicking outside while inline text editing is
-                    // active commits and exits edit mode without immediately creating another
-                    // text box or triggering a PDF link on that same click.
-                    if self.tab.annotation.is_text_editing() {
-                        if self.tab.annotation.commit_text_edit() {
-                            self.record_annotation_undo();
-                        }
-                        self.gesture.annotation_consumed_press = true;
-                        return iced::widget::operation::focus(iced::widget::Id::new("document"));
+                if !self.presenting() && self.tab.annotation.is_text_editing() {
+                    if self.tab.annotation.commit_text_edit() {
+                        self.record_annotation_undo();
                     }
-
+                    self.gesture.annotation_consumed_press = true;
+                    return iced::widget::operation::focus(iced::widget::Id::new("document"));
+                }
+                if !self.presenting() && self.tab.annotation.mode_open {
                     let temp_select = self.modifiers.command();
                     let effective_tool = self.tab.annotation.effective_tool(temp_select);
                     if effective_tool == ToolId::Highlight && self.tab.viewer.is_over_text(at) {
@@ -349,8 +345,254 @@ impl App {
                 }
             }
             Interaction::ScrolledTo { fraction } => self.tab.viewer.scroll_to_fraction(fraction),
+            Interaction::ContextMenu { at, window_at } => {
+                self.close_more_menu();
+                if self.presenting() || self.document().is_none() {
+                    self.context_menu = None;
+                    return Task::none();
+                }
+                if let Some((pages, anchor_slot, anchor_top_pt)) = self.selected_markup_pages() {
+                    let selected_text = self
+                        .tab
+                        .viewer
+                        .selected_text_preview()
+                        .unwrap_or_default();
+                    let has_overlapping_markup =
+                        self.tab.annotation.has_overlapping_text_markup(&pages);
+                    self.context_menu = Some(ui::context_menu::ContextMenu::TextSelection {
+                        window_at,
+                        selected_text,
+                        pages,
+                        anchor_slot,
+                        anchor_top_pt,
+                        has_overlapping_markup,
+                    });
+                } else if self.tab.annotation.mode_open
+                    && let Some(hit) = self.annotation_page_hit(at)
+                    && let Some(id) = self.tab.annotation.hit_test_at(hit)
+                {
+                    self.tab.annotation.select(hit.source, id);
+                    self.context_menu = Some(ui::context_menu::ContextMenu::Annotation {
+                        window_at,
+                        source: hit.source,
+                        id,
+                    });
+                } else {
+                    self.context_menu = None;
+                }
+            }
         }
         Task::none()
+    }
+
+    pub(super) fn handle_context_menu_action(
+        &mut self,
+        action: ui::context_menu::Action,
+    ) -> Task<Message> {
+        use crate::annotation::model::TextMarkupKind;
+        use ui::context_menu::{
+            Action, ContextMenu, HIGHLIGHT_SWATCHES, SQUIGGLY_COLOR, STRIKEOUT_COLOR,
+            UNDERLINE_COLOR,
+        };
+
+        let Some(menu) = self.context_menu.take() else {
+            return Task::none();
+        };
+
+        match (menu, action) {
+            (_, Action::Close) => Task::none(),
+            (
+                ContextMenu::TextSelection { selected_text, .. },
+                Action::Copy,
+            ) => {
+                if !selected_text.is_empty() {
+                    self.notify(
+                        self.language.pick("已复制到剪贴板", "Copied to clipboard"),
+                        Tone::Info,
+                    );
+                    iced::clipboard::write(selected_text)
+                } else if let Some((from, to, granularity)) = self.tab.viewer.selection() {
+                    self.tab.engine.copy(from, to, granularity);
+                    Task::none()
+                } else {
+                    Task::none()
+                }
+            }
+            (ContextMenu::TextSelection { pages, .. }, Action::Highlight(rgba)) => {
+                if self
+                    .tab
+                    .annotation
+                    .add_text_markup(pages, TextMarkupKind::Highlight, rgba, 0.38)
+                {
+                    self.record_annotation_undo();
+                }
+                self.tab.viewer.clear_selection();
+                Task::none()
+            }
+            (ContextMenu::TextSelection { pages, .. }, Action::Underline) => {
+                if self.tab.annotation.add_text_markup(
+                    pages,
+                    TextMarkupKind::Underline,
+                    UNDERLINE_COLOR,
+                    0.95,
+                ) {
+                    self.record_annotation_undo();
+                }
+                self.tab.viewer.clear_selection();
+                Task::none()
+            }
+            (ContextMenu::TextSelection { pages, .. }, Action::Squiggly) => {
+                if self.tab.annotation.add_text_markup(
+                    pages,
+                    TextMarkupKind::Squiggly,
+                    SQUIGGLY_COLOR,
+                    0.95,
+                ) {
+                    self.record_annotation_undo();
+                }
+                self.tab.viewer.clear_selection();
+                Task::none()
+            }
+            (ContextMenu::TextSelection { pages, .. }, Action::Strikeout) => {
+                if self.tab.annotation.add_text_markup(
+                    pages,
+                    TextMarkupKind::Strikeout,
+                    STRIKEOUT_COLOR,
+                    0.92,
+                ) {
+                    self.record_annotation_undo();
+                }
+                self.tab.viewer.clear_selection();
+                Task::none()
+            }
+            (ContextMenu::TextSelection { pages, .. }, Action::ClearHighlight) => {
+                if self.tab.annotation.remove_overlapping_text_markup(&pages) {
+                    self.record_annotation_undo();
+                    self.notify(
+                        self.language.pick("已清除选中区域高亮", "Cleared highlight"),
+                        Tone::Info,
+                    );
+                }
+                self.tab.viewer.clear_selection();
+                Task::none()
+            }
+            (ContextMenu::TextSelection { pages, .. }, Action::AddNote) => {
+                let first_anchor = pages
+                    .first()
+                    .and_then(|(source, quads)| quads.first().map(|&(a, b)| (*source, a, b)));
+                if self.tab.annotation.add_text_markup(
+                    pages,
+                    TextMarkupKind::Highlight,
+                    HIGHLIGHT_SWATCHES[0].0,
+                    0.38,
+                ) {
+                    self.record_annotation_undo();
+                }
+                self.tab.viewer.clear_selection();
+                if let Some((source, a, b)) = first_anchor
+                    && let Some(view) = self.annotation_page_view(source)
+                {
+                    let p0 = view.paper_norm_to_screen(a);
+                    let p1 = view.paper_norm_to_screen(b);
+                    let tip = Point::new(p0.x.max(p1.x) + 4.0, (p0.y + p1.y) * 0.5);
+                    self.tab.annotation.begin_bubble_note_at(source, view, tip);
+                    return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);
+                }
+                Task::none()
+            }
+            (
+                ContextMenu::TextSelection {
+                    selected_text,
+                    anchor_slot,
+                    anchor_top_pt,
+                    ..
+                },
+                Action::AddOutline,
+            ) => {
+                let title = normalize_outline_title(&selected_text, anchor_slot, self.language);
+                let mut outline = self
+                    .document()
+                    .map(|doc| doc.outline.clone())
+                    .unwrap_or_default();
+                outline.push(engine::OutlineItem {
+                    title,
+                    depth: 0,
+                    page: Some(anchor_slot),
+                    top: anchor_top_pt,
+                });
+                self.apply_outline_update(outline);
+                self.tab.viewer.clear_selection();
+                self.notify(
+                    self.language
+                        .pick("已添加到书签大纲", "Added to bookmarks outline"),
+                    Tone::Info,
+                );
+                Task::none()
+            }
+            (ContextMenu::TextSelection { selected_text, .. }, Action::SearchWeb) => {
+                open_web_search(&selected_text, self.language);
+                Task::none()
+            }
+            (ContextMenu::Annotation { source, id, .. }, Action::DeleteAnnotation) => {
+                if self.tab.annotation.remove_annotation(source, id) {
+                    self.record_annotation_undo();
+                }
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+
+    pub(super) fn handle_go_to_outline(&mut self, index: usize) {
+        let Some(item) = self
+            .document()
+            .and_then(|doc| doc.outline.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        if let Some(page) = item.page {
+            self.jump(navigation::Destination::LoadedSlot {
+                page,
+                top: item.top,
+            });
+        }
+    }
+
+    pub(super) fn handle_add_current_page_outline(&mut self) {
+        let Some(doc) = self.document() else {
+            return;
+        };
+        let page = self.current_page();
+        let mut outline = doc.outline.clone();
+        let title = match self.language {
+            Language::Zh => format!("第 {} 页", page + 1),
+            Language::En => format!("Page {}", page + 1),
+        };
+        outline.push(engine::OutlineItem {
+            title,
+            depth: 0,
+            page: Some(page),
+            top: None,
+        });
+        self.apply_outline_update(outline);
+        self.notify(
+            self.language
+                .pick("已添加当前页书签", "Added current page bookmark"),
+            Tone::Info,
+        );
+    }
+
+    pub(super) fn handle_remove_outline_item(&mut self, index: usize) {
+        let Some(doc) = self.document() else {
+            return;
+        };
+        if index >= doc.outline.len() {
+            return;
+        }
+        let mut outline = doc.outline.clone();
+        outline.remove(index);
+        self.apply_outline_update(outline);
     }
 
     pub(super) fn handle_toggle_hand_tool(&mut self) -> Task<Message> {
@@ -413,6 +655,9 @@ impl App {
     }
 
     pub(super) fn handle_escape(&mut self) -> Task<Message> {
+        if self.context_menu.take().is_some() {
+            return Task::none();
+        }
         if self.presenting() {
             return self.stop_presentation();
         }
@@ -620,5 +865,56 @@ impl App {
                 }
             }
         }
+    }
+}
+
+fn normalize_outline_title(raw: &str, page_slot: u32, language: Language) -> String {
+    let flat: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
+        return match language {
+            Language::Zh => format!("第 {} 页", page_slot + 1),
+            Language::En => format!("Page {}", page_slot + 1),
+        };
+    }
+    let mut chars = flat.chars();
+    let head: String = chars.by_ref().take(80).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+fn percent_encode_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() * 2);
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else if byte == b' ' {
+            out.push_str("%20");
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn open_web_search(raw: &str, language: Language) {
+    let flat: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let query: String = flat.chars().take(240).collect();
+    if query.is_empty() {
+        return;
+    }
+    let has_cjk = query
+        .chars()
+        .any(|c| matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3000..=0x303F));
+    let base = if language == Language::Zh || has_cjk {
+        "https://www.bing.com/search?q="
+    } else {
+        "https://www.google.com/search?q="
+    };
+    let url = format!("{base}{}", percent_encode_query(&query));
+    if let Some(address) = web::Address::parse(&url) {
+        address.open();
     }
 }

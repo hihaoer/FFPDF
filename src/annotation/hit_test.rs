@@ -80,7 +80,7 @@ pub fn hit_annotation(
             let b = tf.norm_to_vis(*end);
             point_to_segment_distance(point, a, b) <= tol
         }
-        Shape::Highlight { quads } => {
+        Shape::Highlight { quads, .. } => {
             let pad = tf.px_to_vis(2.0);
             quads.iter().any(|(a, b)| {
                 let r = VisRect::from_points(tf.norm_to_vis(*a), tf.norm_to_vis(*b));

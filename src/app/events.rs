@@ -19,6 +19,8 @@ impl App {
                 trace::mark("opened received");
                 self.tab.opening = None;
                 self.tab.hand_tool = false;
+                self.tab.outline_dirty = false;
+                self.context_menu = None;
                 self.tab.annotation.clear_document();
                 self.gesture.annotation_consumed_press = false;
                 self.gesture.annotation_space_held = false;
@@ -650,6 +652,7 @@ impl App {
         self.tab.order.reset(self.tab.viewer.page_count());
         self.tab.edits.reset(self.tab.viewer.page_count());
         self.tab.viewer_order.reset(self.tab.viewer.page_count());
+        self.tab.outline_dirty = false;
         self.sidebar
             .clamp_pages(&self.tab.order, &self.tab.viewer_order);
         if self.tab.view_mode == ViewMode::Organizer {

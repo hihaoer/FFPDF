@@ -173,6 +173,16 @@ pub enum TextKind {
     },
 }
 
+/// Text markup visual style for line-aligned PDF text selections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TextMarkupKind {
+    #[default]
+    Highlight,
+    Underline,
+    Squiggly,
+    Strikeout,
+}
+
 /// Geometry of a single vector annotation stored in unrotated page-normalized space.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Shape {
@@ -184,8 +194,12 @@ pub enum Shape {
     Line { start: NormPoint, end: NormPoint },
     /// Directional arrow from `start` to `end` (arrowhead at `end`).
     Arrow { start: NormPoint, end: NormPoint },
-    /// Line-aligned PDF text highlight quads `(a, b)` in unrotated normalized space.
-    Highlight { quads: Vec<(NormPoint, NormPoint)> },
+    /// Line-aligned PDF text markup quads `(a, b)` in unrotated normalized space.
+    Highlight {
+        quads: Vec<(NormPoint, NormPoint)>,
+        #[serde(default)]
+        kind: TextMarkupKind,
+    },
     /// Smooth freehand pen stroke; second tuple element reserves stylus pressure (`0.5` default).
     Freehand { points: Vec<(NormPoint, f32)> },
     /// Point Type or Area Type text annotation anchored at `anchor`.
@@ -406,7 +420,7 @@ impl Annotation {
             Shape::Line { start, end } | Shape::Arrow { start, end } => {
                 VisRect::from_points(tf.norm_to_vis(*start), tf.norm_to_vis(*end))
             }
-            Shape::Highlight { quads } => {
+            Shape::Highlight { quads, .. } => {
                 let mut iter = quads
                     .iter()
                     .flat_map(|(a, b)| [tf.norm_to_vis(*a), tf.norm_to_vis(*b)]);
@@ -681,8 +695,9 @@ impl Annotation {
                 start: map(*start),
                 end: map(*end),
             },
-            Shape::Highlight { quads } => Shape::Highlight {
+            Shape::Highlight { quads, kind } => Shape::Highlight {
                 quads: quads.iter().map(|(a, b)| (map(*a), map(*b))).collect(),
+                kind: *kind,
             },
             Shape::Freehand { points } => Shape::Freehand {
                 points: points.iter().map(|(p, pr)| (map(*p), *pr)).collect(),
@@ -757,11 +772,12 @@ impl Annotation {
                 start: map_pt(*start),
                 end: map_pt(*end),
             },
-            Shape::Highlight { quads } => Shape::Highlight {
+            Shape::Highlight { quads, kind } => Shape::Highlight {
                 quads: quads
                     .iter()
                     .map(|(a, b)| (map_pt(*a), map_pt(*b)))
                     .collect(),
+                kind: *kind,
             },
             Shape::Freehand { points } => Shape::Freehand {
                 points: points.iter().map(|(p, pr)| (map_pt(*p), *pr)).collect(),
@@ -945,11 +961,12 @@ impl Annotation {
                     start: map_norm(*start),
                     end: map_norm(*end),
                 },
-                Shape::Highlight { quads } => Shape::Highlight {
+                Shape::Highlight { quads, kind } => Shape::Highlight {
                     quads: quads
                         .iter()
                         .map(|(a, b)| (map_norm(*a), map_norm(*b)))
                         .collect(),
+                    kind: *kind,
                 },
                 Shape::Freehand { points } => Shape::Freehand {
                     points: points.iter().map(|(p, pr)| (map_norm(*p), *pr)).collect(),
@@ -1135,6 +1152,7 @@ mod tests {
                 id: AnnotationId(4),
                 shape: Shape::Highlight {
                     quads: vec![(NormPoint::new(0.10, 0.30), NormPoint::new(0.60, 0.34))],
+                    kind: TextMarkupKind::Highlight,
                 },
                 style: AnnotationStyle::default_highlight(),
                 rotation: 0.0,

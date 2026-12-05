@@ -23,7 +23,9 @@ use resvg::tiny_skia::{
 
 use super::bubble::{BubbleMetrics, BubblePalette, BubbleTail, LaidOutItem, layout_bubble_cached};
 use super::geometry::{PaperFrame, VisPoint};
-use super::model::{Annotation, Shape, TextKind, layout_text_paragraphs, rgba_with_opacity};
+use super::model::{
+    Annotation, Shape, TextKind, TextMarkupKind, layout_text_paragraphs, rgba_with_opacity,
+};
 use super::paths;
 
 /// Default DPI for PDF Stamp appearance bitmaps (3x PDF points = crisp on 4K/Retina & print).
@@ -456,15 +458,57 @@ fn draw_single_annotation(
                 );
             }
         }
-        Shape::Highlight { quads } => {
+        Shape::Highlight { quads, kind } => {
             let paint = paint_for(stroke_color);
             for (a, b) in quads {
                 let (rect, radius) = paths::highlight_quad_screen(*a, *b, tf, unit_px);
                 if rect.width < 0.5 || rect.height < 0.5 {
                     continue;
                 }
-                if let Some(path) = rounded_rect_skia_path(rect, radius) {
-                    pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
+                match kind {
+                    TextMarkupKind::Highlight => {
+                        if let Some(path) = rounded_rect_skia_path(rect, radius) {
+                            pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
+                        }
+                    }
+                    TextMarkupKind::Underline | TextMarkupKind::Strikeout => {
+                        let y = if *kind == TextMarkupKind::Underline {
+                            rect.y + rect.height - unit_px * 0.8
+                        } else {
+                            rect.y + rect.height * 0.52
+                        };
+                        let mut pb = PathBuilder::new();
+                        pb.move_to(rect.x, y);
+                        pb.line_to(rect.x + rect.width, y);
+                        if let Some(path) = pb.finish() {
+                            let skia_stroke = Stroke {
+                                width: (1.5 * unit_px).max(1.0),
+                                line_cap: LineCap::Round,
+                                ..Stroke::default()
+                            };
+                            pixmap.stroke_path(&path, &paint, &skia_stroke, xform, None);
+                        }
+                    }
+                    TextMarkupKind::Squiggly => {
+                        let y = rect.y + rect.height - unit_px * 0.6;
+                        if let Some(path) = paths::skia_path(|sink| {
+                            paths::emit_squiggly_line(
+                                sink,
+                                rect.x,
+                                rect.x + rect.width,
+                                y,
+                                unit_px,
+                            );
+                        }) {
+                            let skia_stroke = Stroke {
+                                width: (1.35 * unit_px).max(1.0),
+                                line_cap: LineCap::Round,
+                                line_join: LineJoin::Round,
+                                ..Stroke::default()
+                            };
+                            pixmap.stroke_path(&path, &paint, &skia_stroke, xform, None);
+                        }
+                    }
                 }
             }
         }

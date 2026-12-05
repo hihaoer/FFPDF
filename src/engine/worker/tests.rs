@@ -208,6 +208,7 @@ fn recycling_an_edited_document_keeps_its_content_and_returns_to_idle() {
         document,
         source_baseline: None,
         modified: true,
+        outline_dirty: false,
         parsed: RECYCLE_AFTER,
         scratch: None,
         haystacks: vec![None, None, None],

@@ -198,6 +198,7 @@ pub enum Message {
     TrackpadGesture(super::native_window::TrackpadGesture),
     Viewer(Interaction),
     Annotation(AnnotationMessage),
+    ContextMenuAction(crate::ui::context_menu::Action),
     ToggleHandTool,
     SetView(ViewMode),
     SetReadingLayout(bool),
@@ -256,6 +257,10 @@ pub enum Message {
     ToggleSidebar,
     ShowTab(sidebar::Tab),
     ToggleOutline(usize),
+    GoToOutline(usize),
+    AddCurrentPageOutline,
+    RemoveOutlineItem(usize),
+    #[cfg_attr(not(test), allow(dead_code))]
     GoTo(u32),
     NavigateBack,
     NavigateForward,

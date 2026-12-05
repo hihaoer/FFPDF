@@ -62,6 +62,10 @@ pub enum Interaction {
     ScrolledTo {
         fraction: f32,
     },
+    ContextMenu {
+        at: Point,
+        window_at: Point,
+    },
 }
 
 /// Read-only view of annotation state passed into the virtualized page widget.
@@ -328,6 +332,21 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 state.drag = Drag::None;
                 crate::app::native_window::set_grabbing_cursor(false);
                 shell.request_redraw();
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
+                if !self.viewer.presenting =>
+            {
+                let Some(position) = cursor.position_in(bounds) else {
+                    return;
+                };
+                let window_at = cursor
+                    .position()
+                    .unwrap_or_else(|| Point::new(bounds.x + position.x, bounds.y + position.y));
+                publish(Interaction::ContextMenu {
+                    at: position,
+                    window_at,
+                });
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {

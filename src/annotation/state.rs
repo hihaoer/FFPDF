@@ -20,8 +20,10 @@ use super::bubble::{BubbleMetrics, body_tl_for_tip, layout_bubble_cached};
 use super::color::{ColorPaletteState, ColorTarget};
 use super::geometry::{NormPoint, PageView, VisPoint, VisRect};
 use super::history::{AnnotationCommand, AnnotationHistory, CoalesceKind};
-use super::interaction::{ActiveDrag, ActiveTextEdit, TextEditTarget};
-use super::model::{Annotation, AnnotationId, AnnotationStyle, PageSourceId, Shape, TextKind};
+use super::interaction::{ActiveDrag, ActiveTextEdit, PageHit, TextEditTarget};
+use super::model::{
+    Annotation, AnnotationId, AnnotationStyle, PageSourceId, Shape, TextKind, TextMarkupKind,
+};
 use super::pdf_sync::LoadedDocumentAnnotations;
 use super::rasterize::AnnotationExportSnapshot;
 use super::tool::{ToolDescriptor, ToolId};
@@ -479,6 +481,197 @@ impl AnnotationState {
     pub fn clear_selection(&mut self) {
         self.history.break_coalesce();
         self.selected = None;
+    }
+
+    /// Selects a specific annotation on `source` (used by right-click context menu).
+    pub fn select(&mut self, source: PageSourceId, id: AnnotationId) {
+        self.history.break_coalesce();
+        self.selected = Some((source, id));
+    }
+
+    /// Returns the topmost annotation ID under `hit`, if annotations are visible.
+    pub fn hit_test_at(&self, hit: PageHit) -> Option<AnnotationId> {
+        if !self.visible {
+            return None;
+        }
+        let list = self.annotations.get(&hit.source)?;
+        let tf = hit.view.paper_frame();
+        let point = hit.view.screen_to_paper_vis(hit.point_screen);
+        list.iter()
+            .rev()
+            .find(|ann| super::hit_test::hit_annotation(ann, point, tf, hit.view.page_points))
+            .map(|ann| ann.id)
+    }
+
+    /// Removes a specific annotation by `(source, id)` and records an undo step.
+    pub fn remove_annotation(&mut self, source: PageSourceId, id: AnnotationId) -> bool {
+        self.history.break_coalesce();
+        if let Some(list) = self.annotations.get_mut(&source)
+            && let Some(index) = list.iter().position(|a| a.id == id)
+        {
+            let ann = list.remove(index);
+            if self.selected == Some((source, id)) {
+                self.selected = None;
+            }
+            self.history.push(AnnotationCommand::Remove {
+                source,
+                index,
+                ann,
+            });
+            return true;
+        }
+        false
+    }
+
+    /// Opens an inline speech-bubble note anchored with its tail tip at `tip_screen`.
+    pub fn begin_bubble_note_at(
+        &mut self,
+        source: PageSourceId,
+        view: PageView,
+        tip_screen: iced::Point,
+    ) {
+        if !self.visible {
+            self.visible = true;
+        }
+        self.history.break_coalesce();
+        self.cancel_drag();
+        let style = self.style_for(ToolId::Bubble);
+        let paper = view.paper_frame();
+        let tail = super::bubble::BubbleTail::default();
+        let font_px = paper.stroke_px(style.font_size).max(1.0);
+        let m = BubbleMetrics::for_font(font_px);
+        let layout = layout_bubble_cached("", font_px, None, 0.0);
+        let tl_screen = body_tl_for_tip(tip_screen, layout.body_size, tail, m);
+        self.selected = None;
+        self.text_edit = Some(ActiveTextEdit {
+            source,
+            editing_id: None,
+            anchor: paper.screen_to_norm(tl_screen),
+            kind: TextKind::Point,
+            target: TextEditTarget::Bubble {
+                tail,
+                pinned_tip: Some(paper.screen_to_norm(tip_screen)),
+                paper,
+            },
+            style,
+            page_rotation: view.rotation,
+            initial_rotation: view.upright_paper_angle(),
+            content: text_editor::Content::new(),
+        });
+    }
+
+    /// Adds line-aligned text markup annotations (`Highlight`, `Underline`,
+    /// `Squiggly`, or `Strikeout`) from a PDF text selection, recording a single
+    /// undo step and leaving the newly added markup selected.
+    pub fn add_text_markup(
+        &mut self,
+        pages: Vec<(PageSourceId, Vec<(NormPoint, NormPoint)>)>,
+        kind: TextMarkupKind,
+        color: [f32; 4],
+        opacity: f32,
+    ) -> bool {
+        let non_empty: Vec<_> = pages
+            .into_iter()
+            .filter(|(_, quads)| !quads.is_empty())
+            .collect();
+        if non_empty.is_empty() {
+            return false;
+        }
+        if !self.visible {
+            self.visible = true;
+        }
+        self.history.break_coalesce();
+        self.cancel_drag();
+
+        let style = AnnotationStyle {
+            color,
+            opacity,
+            ..AnnotationStyle::default_highlight()
+        };
+        let mut commands = Vec::with_capacity(non_empty.len());
+        let mut last_added = None;
+        for (source, quads) in non_empty {
+            let id = self.allocate_id();
+            let ann = Annotation {
+                id,
+                shape: Shape::Highlight { quads, kind },
+                style,
+                rotation: 0.0,
+            };
+            self.annotations
+                .entry(source)
+                .or_default()
+                .push(ann.clone());
+            last_added = Some((source, id));
+            commands.push(AnnotationCommand::Add { source, ann });
+        }
+        self.selected = last_added;
+        let cmd = if commands.len() == 1 {
+            commands.pop().unwrap()
+        } else {
+            AnnotationCommand::Batch(commands)
+        };
+        self.history.push(cmd);
+        true
+    }
+
+    /// Returns `true` if any existing text markup annotation overlaps `pages`.
+    pub fn has_overlapping_text_markup(
+        &self,
+        pages: &[(PageSourceId, Vec<(NormPoint, NormPoint)>)],
+    ) -> bool {
+        pages.iter().any(|(source, sel_quads)| {
+            self.annotations.get(source).is_some_and(|list| {
+                list.iter().any(|ann| match &ann.shape {
+                    Shape::Highlight { quads, .. } => quads_overlap(quads, sel_quads),
+                    _ => false,
+                })
+            })
+        })
+    }
+
+    /// Removes all text markup annotations overlapping `pages` as one undo step.
+    pub fn remove_overlapping_text_markup(
+        &mut self,
+        pages: &[(PageSourceId, Vec<(NormPoint, NormPoint)>)],
+    ) -> bool {
+        self.history.break_coalesce();
+        self.cancel_drag();
+        let mut commands = Vec::new();
+        for (source, sel_quads) in pages {
+            let Some(list) = self.annotations.get_mut(source) else {
+                continue;
+            };
+            let indices: Vec<usize> = list
+                .iter()
+                .enumerate()
+                .filter_map(|(i, ann)| match &ann.shape {
+                    Shape::Highlight { quads, .. } if quads_overlap(quads, sel_quads) => Some(i),
+                    _ => None,
+                })
+                .collect();
+            for index in indices.into_iter().rev() {
+                let ann = list.remove(index);
+                if self.selected == Some((*source, ann.id)) {
+                    self.selected = None;
+                }
+                commands.push(AnnotationCommand::Remove {
+                    source: *source,
+                    index,
+                    ann,
+                });
+            }
+        }
+        if commands.is_empty() {
+            return false;
+        }
+        let cmd = if commands.len() == 1 {
+            commands.pop().unwrap()
+        } else {
+            AnnotationCommand::Batch(commands)
+        };
+        self.history.push(cmd);
+        true
     }
 
     /// Deletes the selected annotation and pushes a reversible `Remove` command.
@@ -1036,4 +1229,21 @@ impl AnnotationState {
     pub fn total_count(&self) -> usize {
         self.annotations.values().map(Vec::len).sum()
     }
+}
+
+fn quads_overlap(a: &[(NormPoint, NormPoint)], b: &[(NormPoint, NormPoint)]) -> bool {
+    const EPS: f32 = 1e-4;
+    a.iter().any(|(a0, a1)| {
+        let ax0 = a0.x.min(a1.x);
+        let ay0 = a0.y.min(a1.y);
+        let ax1 = a0.x.max(a1.x);
+        let ay1 = a0.y.max(a1.y);
+        b.iter().any(|(b0, b1)| {
+            let bx0 = b0.x.min(b1.x);
+            let by0 = b0.y.min(b1.y);
+            let bx1 = b0.x.max(b1.x);
+            let by1 = b0.y.max(b1.y);
+            ax0 < bx1 - EPS && bx0 < ax1 - EPS && ay0 < by1 - EPS && by0 < ay1 - EPS
+        })
+    })
 }

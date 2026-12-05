@@ -80,6 +80,7 @@ pub struct App {
     pub toast: Option<Toast>,
     pub more_open: bool,
     pub recent_menu_open: bool,
+    pub context_menu: Option<ui::context_menu::ContextMenu>,
     pub can_merge_windows: bool,
     pub recent_files: Vec<PathBuf>,
     pub remember_reading: bool,
@@ -147,6 +148,14 @@ struct DevProbe {
     /// When the scroll test finished scrolling.
     resting_since: Option<Instant>,
 }
+
+type PageNormQuads = Vec<(
+    u32,
+    Vec<(
+        crate::annotation::geometry::NormPoint,
+        crate::annotation::geometry::NormPoint,
+    )>,
+)>;
 
 impl App {
     pub fn boot(options: Options) -> (Self, Task<Message>) {
@@ -256,6 +265,7 @@ impl App {
             toast: None,
             more_open: false,
             recent_menu_open: false,
+            context_menu: None,
             can_merge_windows: false,
             recent_files: if cfg!(test) {
                 Vec::new()
@@ -678,22 +688,11 @@ impl App {
         ))
     }
 
-    fn text_highlight_pages(
+    fn quads_to_paper_norm(
         &self,
-        start: Point,
-        end: Point,
-        granularity: crate::engine::Granularity,
-    ) -> Vec<(
-        u32,
-        Vec<(
-            crate::annotation::geometry::NormPoint,
-            crate::annotation::geometry::NormPoint,
-        )>,
-    )> {
-        self.tab
-            .viewer
-            .text_highlight_quads(start, end, granularity)
-            .into_iter()
+        raw: Vec<(u32, engine::PageSize, Vec<engine::Rect>)>,
+    ) -> PageNormQuads {
+        raw.into_iter()
             .filter_map(|(slot, page_size, rects)| {
                 let (page_rect, _) = self.tab.viewer.page_geometry(slot)?;
                 let source = self.tab.viewer_order.source_at(slot);
@@ -729,6 +728,37 @@ impl App {
                 Some((source, quads))
             })
             .collect()
+    }
+
+    fn text_highlight_pages(
+        &self,
+        start: Point,
+        end: Point,
+        granularity: crate::engine::Granularity,
+    ) -> PageNormQuads {
+        let raw = self.tab.viewer.text_highlight_quads(start, end, granularity);
+        self.quads_to_paper_norm(raw)
+    }
+
+    fn selected_markup_pages(&self) -> Option<(PageNormQuads, u32, Option<f32>)> {
+        let raw = self.tab.viewer.selected_quads();
+        let (first_slot, _, first_rects) = raw.first()?;
+        let anchor_slot = *first_slot;
+        let anchor_top_pt = first_rects.first().map(|r| r.y0);
+        let pages = self.quads_to_paper_norm(raw);
+        (!pages.is_empty()).then_some((pages, anchor_slot, anchor_top_pt))
+    }
+
+    pub(super) fn apply_outline_update(&mut self, outline: Vec<engine::OutlineItem>) {
+        let Some(doc_id) = self.document().map(|doc| doc.id) else {
+            return;
+        };
+        self.tab.viewer.update_outline(outline.clone());
+        if let Some(doc) = self.document().cloned() {
+            self.sidebar.update_document(&doc);
+        }
+        self.tab.engine.set_outline(doc_id, outline);
+        self.tab.outline_dirty = true;
     }
 
     fn annotation_page_hit(&self, at: Point) -> Option<PageHit> {
