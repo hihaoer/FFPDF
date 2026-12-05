@@ -99,6 +99,16 @@ impl App {
         }
     }
 
+    pub(super) fn handle_set_margin_note_expand_all(&mut self, expand_all: bool) {
+        if self.hidden.margin_note_expand_all == expand_all {
+            return;
+        }
+        self.hidden.margin_note_expand_all = expand_all;
+        if !cfg!(test) {
+            let _ = crate::preferences::save_hidden_preferences(self.hidden);
+        }
+    }
+
     pub(super) fn handle_toggle_remember(&mut self) {
         let enabled = !self.remember_reading;
         match crate::preferences::save_remember(enabled) {

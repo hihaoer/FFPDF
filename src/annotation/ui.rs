@@ -45,9 +45,10 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
     let (pos, area_size, font_px) = app.annotation_text_overlay_layout(size)?;
     let lang = app.language;
     let is_bubble = matches!(edit.target, TextEditTarget::Bubble { .. });
+    let is_margin_note = matches!(edit.target, TextEditTarget::MarginNote { .. });
     let palette = app.palette;
     let font_px = font_px.clamp(8.0, 72.0);
-    let pad = if is_bubble { 0.0 } else { 2.0 };
+    let pad = if is_bubble || is_margin_note { 0.0 } else { 2.0 };
 
     const PLACEHOLDER_ALPHA: f32 = 0.45;
     let (text_color, placeholder_color, border) = if is_bubble {
@@ -57,6 +58,16 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
             Color {
                 a: PLACEHOLDER_ALPHA,
                 ..bp.text
+            },
+            Border::default(),
+        )
+    } else if is_margin_note {
+        let dark_ink = Color::from_rgba(0.14, 0.15, 0.17, 1.0);
+        (
+            dark_ink,
+            Color {
+                a: PLACEHOLDER_ALPHA,
+                ..dark_ink
             },
             Border::default(),
         )
@@ -101,7 +112,12 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
 
     let left = (pos.x - pad).clamp(4.0, (size.width - editor_width - 4.0).max(4.0));
     let top = (pos.y - pad).clamp(4.0, (size.height - font_px * 1.5 - 8.0).max(4.0));
-    let placeholder = if is_bubble {
+    let placeholder = if is_margin_note {
+        lang.pick(
+            "输入批注内容（Ctrl+Enter 确认）",
+            "Type margin note (Ctrl+Enter to finish)",
+        )
+    } else if is_bubble {
         lang.pick(
             "输入气泡内容（[标签]  [[重点]]）",
             "Type bubble ([tag]  [[bold]])",
@@ -117,7 +133,7 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
             "Type text (Enter newline, Ctrl+Enter finish)",
         )
     };
-    let line_height = if is_bubble {
+    let line_height = if is_bubble || is_margin_note {
         1.4
     } else {
         edit.style.line_height.max(1.0)

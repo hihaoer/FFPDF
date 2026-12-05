@@ -326,7 +326,7 @@ mod tests {
             TabSlot::demo("doc-2.pdf", false),
             TabSlot::demo("doc-3.pdf", false),
         ];
-        let wide_multi = plan(&app, 1400.0);
+        let wide_multi = plan(&app, 1440.0);
         assert!(!wide_multi.symmetric);
         assert!(wide_multi.left_width > ACTION_WIDTH);
         assert_eq!(wide_multi.center_level, CenterLevel::Full);
@@ -335,7 +335,7 @@ mod tests {
         // 3. Medium-tight window with 4 tabs: collapses right action tools FIRST while
         //    keeping the center reading/editing toolbar completely Full.
         app.tab_slots.push(TabSlot::demo("doc-4.pdf", false));
-        let medium = plan(&app, 1360.0);
+        let medium = plan(&app, 1400.0);
         assert!(!medium.show_undo_redo);
         assert!(medium.right_actions < 5);
         assert_eq!(medium.center_level, CenterLevel::Full);

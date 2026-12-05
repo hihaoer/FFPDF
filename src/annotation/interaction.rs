@@ -101,8 +101,8 @@ pub struct MultiPointDraft {
     pub style: AnnotationStyle,
 }
 
-/// Distinguishes plain text inline editing from speech-bubble inline editing.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Distinguishes plain text, speech-bubble, and margin-note inline editing.
+#[derive(Debug, Clone, PartialEq)]
 pub enum TextEditTarget {
     Text,
     Bubble {
@@ -113,6 +113,11 @@ pub enum TextEditTarget {
         /// Paper frame captured when editing started (zoom-invariant when
         /// converting pixel bubble dimensions back to normalized page coordinates).
         paper: PaperFrame,
+    },
+    MarginNote {
+        quads: Vec<(NormPoint, NormPoint)>,
+        box_a: NormPoint,
+        box_b: NormPoint,
     },
 }
 
@@ -178,6 +183,38 @@ pub fn live_bubble_edit_rect(
     };
 
     Some((Rectangle::new(tl, body_size), tail, m))
+}
+
+/// Computes the live on-screen `(card_rect, text_rect, metrics)` while inline-editing
+/// a [`Shape::MarginNote`], shared between `render.rs` and `ui.rs`/`app/mod.rs`.
+pub fn live_margin_note_edit_layout(
+    edit: &ActiveTextEdit,
+    view: PageView,
+) -> Option<(Rectangle, Rectangle, super::model::MarginNoteMetrics)> {
+    let TextEditTarget::MarginNote { box_a, box_b, .. } = &edit.target else {
+        return None;
+    };
+    let paper = view.paper_frame();
+    let raw_text = edit.content.text();
+    let (card_paper, text_paper, m) =
+        super::model::margin_note_card_layout(*box_a, *box_b, &raw_text, edit.style, paper);
+    let tl = view.paper_screen_to_screen(card_paper.position());
+    let br = view.paper_screen_to_screen(Point::new(
+        card_paper.x + card_paper.width,
+        card_paper.y + card_paper.height,
+    ));
+    let card = Rectangle::new(
+        Point::new(tl.x.min(br.x), tl.y.min(br.y)),
+        Size::new((br.x - tl.x).abs(), (br.y - tl.y).abs()),
+    );
+    let text_rect = Rectangle::new(
+        Point::new(card.x + m.accent_bar + m.pad_x, card.y + m.pad_y),
+        Size::new(
+            (card.width - m.accent_bar - m.pad_x * 2.0).max(m.font_px * 3.0),
+            (card.height - m.pad_y * 2.0).max(text_paper.height),
+        ),
+    );
+    Some((card, text_rect, m))
 }
 
 /// In-flight pointer gesture.
@@ -454,6 +491,7 @@ pub fn hit_selection_handle(
         | Shape::Ellipse { .. }
         | Shape::Freehand { .. }
         | Shape::Bubble { .. }
+        | Shape::MarginNote { .. }
         | Shape::Image { .. }
         | Shape::Text {
             kind: TextKind::Area { .. },

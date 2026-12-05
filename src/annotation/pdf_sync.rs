@@ -38,6 +38,8 @@ struct AnnotationIndexAttachment {
     visible: bool,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     page_annotations: HashMap<u32, Vec<Annotation>>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    page_margin_splits: HashMap<u32, f32>,
 }
 
 fn default_true() -> bool {
@@ -49,6 +51,7 @@ fn default_true() -> bool {
 pub struct LoadedDocumentAnnotations {
     pub visible: bool,
     pub pages: HashMap<PageSourceId, Vec<Annotation>>,
+    pub page_margin_splits: HashMap<PageSourceId, f32>,
 }
 
 impl LoadedDocumentAnnotations {
@@ -56,6 +59,7 @@ impl LoadedDocumentAnnotations {
         Self {
             visible: true,
             pages: HashMap::new(),
+            page_margin_splits: HashMap::new(),
         }
     }
 }
@@ -72,6 +76,7 @@ fn read_annotation_index(document: &PdfDocument) -> Option<AnnotationIndexAttach
                 pages: Vec::new(),
                 visible: true,
                 page_annotations: HashMap::new(),
+                page_margin_splits: HashMap::new(),
             });
         }
     }
@@ -130,6 +135,7 @@ pub fn extract_and_strip_annotations(document: &mut PdfDocument) -> LoadedDocume
     let mut loaded = LoadedDocumentAnnotations {
         visible: index.visible,
         pages: HashMap::new(),
+        page_margin_splits: HashMap::new(),
     };
     let page_count = document.pages().len();
 
@@ -160,6 +166,11 @@ pub fn extract_and_strip_annotations(document: &mut PdfDocument) -> LoadedDocume
             loaded.pages.insert(slot, anns);
         }
     }
+    for (slot, split) in index.page_margin_splits {
+        if (slot as usize) < (page_count as usize) && split.is_finite() && split > 0.1 && split < 0.99 {
+            loaded.page_margin_splits.insert(slot, split);
+        }
+    }
 
     // Always strip the index attachment from the in-memory document as well so
     // saving after deleting all annotations never leaves a stale index behind.
@@ -180,7 +191,7 @@ pub fn apply_annotations_to_document(
     let _ = extract_and_strip_annotations(document);
     remove_annotation_index(document);
 
-    if !snapshot.has_any_annotations() {
+    if !snapshot.has_any_payload() {
         return Ok(());
     }
 
@@ -264,11 +275,24 @@ pub fn apply_annotations_to_document(
         written_annotations.insert(slot, annotations.clone());
     }
 
-    if !written_pages.is_empty() {
+    let valid_splits: HashMap<u32, f32> = snapshot
+        .page_margin_splits
+        .iter()
+        .filter(|&(slot, split)| {
+            (*slot as usize) < (page_count as usize)
+                && split.is_finite()
+                && *split > 0.1
+                && *split < 0.99
+        })
+        .map(|(&k, &v)| (k, v))
+        .collect();
+
+    if !written_pages.is_empty() || !valid_splits.is_empty() {
         let index = AnnotationIndexAttachment {
             pages: written_pages,
             visible: snapshot.visible,
             page_annotations: written_annotations,
+            page_margin_splits: valid_splits,
         };
         let index_bytes = serde_json::to_vec(&index).map_err(|e| e.to_string())?;
         document
@@ -498,6 +522,7 @@ mod tests {
         let snapshot = AnnotationExportSnapshot {
             visible: true,
             pages,
+            ..Default::default()
         };
 
         apply_annotations_to_document(&mut doc, &snapshot, STAMP_DPI).unwrap();
@@ -618,6 +643,7 @@ mod tests {
             let snapshot = AnnotationExportSnapshot {
                 visible: true,
                 pages,
+                ..Default::default()
             };
 
             apply_annotations_to_document(&mut doc, &snapshot, STAMP_DPI).unwrap();
@@ -694,6 +720,7 @@ mod tests {
         let hidden_snapshot = AnnotationExportSnapshot {
             visible: false,
             pages,
+            ..Default::default()
         };
 
         apply_annotations_to_document(&mut doc, &hidden_snapshot, STAMP_DPI).unwrap();
@@ -732,6 +759,7 @@ mod tests {
         let empty = AnnotationExportSnapshot {
             visible: true,
             pages: HashMap::new(),
+            ..Default::default()
         };
         apply_annotations_to_document(&mut reopened, &empty, STAMP_DPI).unwrap();
         let cleaned_bytes = reopened.save_to_bytes().unwrap();
@@ -774,6 +802,7 @@ mod tests {
         let snapshot = AnnotationExportSnapshot {
             visible: true,
             pages,
+            ..Default::default()
         };
 
         apply_annotations_to_document(&mut doc, &snapshot, 72.0).unwrap();
@@ -838,6 +867,7 @@ mod tests {
         let snapshot = AnnotationExportSnapshot {
             visible: true,
             pages,
+            ..Default::default()
         };
 
         apply_annotations_to_document(&mut doc, &snapshot, 144.0).unwrap();
@@ -847,5 +877,70 @@ mod tests {
         let loaded = extract_and_strip_annotations(&mut reopened);
         assert_eq!(loaded.pages.get(&0).unwrap(), &[ann]);
         assert_eq!(reopened.pages().get(0).unwrap().annotations().len(), 0);
+    }
+
+    #[test]
+    fn margin_note_and_margin_splits_round_trip_and_render_into_stamp() {
+        let pdfium = crate::engine::shared_pdfium();
+        let mut doc = pdfium.create_new_pdf().unwrap();
+        doc.pages_mut()
+            .create_page_at_end(PdfPagePaperSize::new_custom(
+                PdfPoints::new(833.0),
+                PdfPoints::new(842.0),
+            ))
+            .unwrap();
+
+        let note = Annotation {
+            id: AnnotationId(99),
+            shape: Shape::MarginNote {
+                quads: vec![(NormPoint::new(0.10, 0.20), NormPoint::new(0.55, 0.23))],
+                box_a: NormPoint::new(0.74, 0.19),
+                box_b: NormPoint::new(0.96, 0.30),
+                content: "Key thesis point".into(),
+            },
+            style: AnnotationStyle::default_margin_note(),
+            rotation: 0.0,
+        };
+        let mut pages = HashMap::new();
+        pages.insert(0, vec![note.clone()]);
+        let mut splits = HashMap::new();
+        splits.insert(0, 595.0 / 833.0);
+        let snapshot = AnnotationExportSnapshot {
+            visible: true,
+            pages,
+            page_margin_splits: splits.clone(),
+        };
+
+        apply_annotations_to_document(&mut doc, &snapshot, 144.0).unwrap();
+        let bytes = doc.save_to_bytes().unwrap();
+        let mut reopened = pdfium.load_pdf_from_byte_vec(bytes, None).unwrap();
+
+        // External viewer sees rendered highlight + leader + card.
+        let non_white = {
+            let page = reopened.pages().get(0).unwrap();
+            let bmp = page
+                .render_with_config(
+                    &PdfRenderConfig::new()
+                        .set_fixed_size(833, 842)
+                        .set_clear_color(PdfColor::WHITE)
+                        .render_annotations(true),
+                )
+                .unwrap();
+            bmp.as_rgba_bytes()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[0] < 245 || px[1] < 245 || px[2] < 245)
+                .count()
+        };
+        assert!(
+            non_white > 2_000,
+            "expected margin note highlight, leader, and card pixels, got {non_white}"
+        );
+
+        let loaded = extract_and_strip_annotations(&mut reopened);
+        assert_eq!(loaded.pages.get(&0).unwrap(), &[note]);
+        let restored_split = loaded.page_margin_splits.get(&0).copied().unwrap();
+        assert!((restored_split - 595.0 / 833.0).abs() < 1e-4);
     }
 }

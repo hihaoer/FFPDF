@@ -104,6 +104,9 @@ pub struct AnnotationState {
     styles: HashMap<ToolId, AnnotationStyle>,
     /// Committed annotations bucketed by stable [`PageSourceId`].
     annotations: HashMap<PageSourceId, Vec<Annotation>>,
+    /// Saved original-content-to-total-width ratios (`0.1..0.99`) loaded from the
+    /// PDF's index attachment so widened margin-note pages are not widened again on reopen.
+    page_margin_splits: HashMap<PageSourceId, f32>,
     /// Globally unique selected annotation `(page_source, annotation_id)`.
     selected: Option<(PageSourceId, AnnotationId)>,
     /// In-flight drawing / moving / resizing drag state.
@@ -137,6 +140,7 @@ impl Default for AnnotationState {
             color_palette: ColorPaletteState::default(),
             styles: HashMap::new(),
             annotations: HashMap::new(),
+            page_margin_splits: HashMap::new(),
             selected: None,
             drag: None,
             multipoint: None,
@@ -163,6 +167,7 @@ impl AnnotationState {
 
     pub fn clear_document(&mut self) {
         self.annotations.clear();
+        self.page_margin_splits.clear();
         self.history.clear();
         self.visible = true;
         self.saved_visible = true;
@@ -190,6 +195,7 @@ impl AnnotationState {
     /// Loads lossless annotations extracted from an opened PDF document.
     pub fn load_document_annotations(&mut self, loaded: LoadedDocumentAnnotations) {
         self.annotations = loaded.pages;
+        self.page_margin_splits = loaded.page_margin_splits;
         self.visible = loaded.visible;
         self.saved_visible = loaded.visible;
         self.selected = None;
@@ -206,6 +212,25 @@ impl AnnotationState {
         self.next_id = max_id.saturating_add(1);
     }
 
+    /// Returns the persisted original-content-to-total-width split ratio (`0.1..0.99`)
+    /// recorded on disk for `source`, if any.
+    pub fn saved_margin_split(&self, source: PageSourceId) -> Option<f32> {
+        self.page_margin_splits.get(&source).copied()
+    }
+
+    /// Computes the effective original-content right-edge ratio (`0.0..=1.0` of the
+    /// currently visible page width) combining any saved split with the active `crop`.
+    pub fn effective_margin_split(&self, source: PageSourceId, crop: NormalizedCrop) -> Option<f32> {
+        let base_right = self.page_margin_splits.get(&source).copied().unwrap_or(1.0);
+        let span_x = (crop.x1 - crop.x0).max(NormalizedCrop::MIN_SPAN);
+        let split = (base_right - crop.x0) / span_x;
+        if split > 0.1 && split < 0.96 {
+            Some(split)
+        } else {
+            None
+        }
+    }
+
     /// Produces a slot-indexed snapshot with user rotations and crops baked in,
     /// ready for engine-thread export, printing, or PDF saving.
     pub fn export_snapshot(
@@ -216,12 +241,13 @@ impl AnnotationState {
         page_points_of: impl Fn(u32) -> iced::Size,
     ) -> AnnotationExportSnapshot {
         let mut pages = HashMap::new();
+        let mut page_margin_splits = HashMap::new();
         for (slot, &source) in sources.iter().enumerate() {
+            let turns = rotation_of(source);
+            let crop = crop_of(source);
             if let Some(list) = self.annotations.get(&source)
                 && !list.is_empty()
             {
-                let turns = rotation_of(source);
-                let crop = crop_of(source);
                 let page_points = page_points_of(slot as u32);
                 let baked: Vec<Annotation> = list
                     .iter()
@@ -229,10 +255,16 @@ impl AnnotationState {
                     .collect();
                 pages.insert(slot as u32, baked);
             }
+            if turns.is_multiple_of(4)
+                && let Some(split) = self.effective_margin_split(source, crop)
+            {
+                page_margin_splits.insert(slot as u32, split);
+            }
         }
         AnnotationExportSnapshot {
             visible: self.visible,
             pages,
+            page_margin_splits,
         }
     }
 
@@ -248,6 +280,7 @@ impl AnnotationState {
         let snapshot = self.export_snapshot(saved_sources, rotation_of, crop_of, page_points_of);
         let old_selected = self.selected;
         self.annotations = snapshot.pages;
+        self.page_margin_splits = snapshot.page_margin_splits;
         self.selected = old_selected.and_then(|(old_source, ann_id)| {
             saved_sources
                 .iter()
@@ -508,7 +541,7 @@ impl AnnotationState {
         if let Some(edit) = &self.text_edit {
             let tool = match edit.target {
                 TextEditTarget::Text => ToolId::Text,
-                TextEditTarget::Bubble { .. } => ToolId::Bubble,
+                TextEditTarget::Bubble { .. } | TextEditTarget::MarginNote { .. } => ToolId::Bubble,
             };
             return Some(tool.descriptor());
         }
@@ -745,6 +778,87 @@ impl AnnotationState {
             style,
             page_rotation: view.rotation,
             initial_rotation: view.upright_paper_angle(),
+            content: text_editor::Content::new(),
+        });
+    }
+
+    /// Opens an inline Word-style margin callout note anchored to `quads`, placing
+    /// the card inside `[margin_x0_norm, margin_x1_norm]` while automatically avoiding
+    /// vertical overlap with existing margin notes on the same page.
+    pub fn begin_margin_note(
+        &mut self,
+        source: PageSourceId,
+        view: PageView,
+        quads: Vec<(NormPoint, NormPoint)>,
+        margin_x0_norm: f32,
+        margin_x1_norm: f32,
+    ) {
+        if quads.is_empty() {
+            return;
+        }
+        if !self.visible {
+            self.visible = true;
+        }
+        self.history.break_coalesce();
+        self.cancel_drag();
+
+        let paper = view.paper_frame();
+        let style = AnnotationStyle::default_margin_note();
+        let margin_w = (margin_x1_norm - margin_x0_norm).max(0.12);
+        let box_x0 = margin_x0_norm + margin_w * 0.08;
+        let box_x1 = (margin_x1_norm - margin_w * 0.06).max(box_x0 + 0.08);
+
+        let page_h_pt = paper.page_points.height.max(100.0);
+        let card_h = (64.0 / page_h_pt).clamp(0.055, 0.16);
+        let gap = (10.0 / page_h_pt).clamp(0.008, 0.025);
+
+        let first_top_y = quads
+            .first()
+            .map(|(a, b)| a.y.min(b.y))
+            .unwrap_or(view.crop.y0 + 0.05);
+        let min_y = view.crop.y0 + 0.015;
+        let max_y = (view.crop.y1 - card_h - 0.015).max(min_y);
+        let mut y0 = first_top_y.clamp(min_y, max_y);
+
+        // Collect existing margin notes on this page to push downward past any overlap.
+        let mut occupied: Vec<(f32, f32)> = self
+            .annotations
+            .get(&source)
+            .into_iter()
+            .flatten()
+            .filter_map(|ann| match &ann.shape {
+                Shape::MarginNote { .. } => {
+                    let b = ann.visual_bounds(paper, paper.page_points);
+                    Some((b.y0, b.y1))
+                }
+                _ => None,
+            })
+            .collect();
+        occupied.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        for (oy0, oy1) in occupied {
+            if y0 < oy1 + gap && (y0 + card_h) > oy0 - gap {
+                y0 = oy1 + gap;
+            }
+        }
+        y0 = y0.clamp(min_y, max_y);
+
+        let box_a = NormPoint::new(box_x0, y0);
+        let box_b = NormPoint::new(box_x1, y0 + card_h);
+        self.selected = None;
+        self.text_edit = Some(ActiveTextEdit {
+            source,
+            editing_id: None,
+            anchor: box_a,
+            kind: TextKind::Area { end: box_b },
+            target: TextEditTarget::MarginNote {
+                quads,
+                box_a,
+                box_b,
+            },
+            style,
+            page_rotation: view.rotation,
+            initial_rotation: 0.0,
             content: text_editor::Content::new(),
         });
     }
@@ -1154,6 +1268,16 @@ impl AnnotationState {
                     content,
                 }
             }
+            TextEditTarget::MarginNote {
+                quads,
+                box_a,
+                box_b,
+            } => Shape::MarginNote {
+                quads,
+                box_a,
+                box_b,
+                content,
+            },
         };
         match edit.editing_id {
             Some(id) => {
@@ -1402,7 +1526,7 @@ impl AnnotationState {
             apply(&mut edit.style);
             let tool = match edit.target {
                 TextEditTarget::Text => ToolId::Text,
-                TextEditTarget::Bubble { .. } => ToolId::Bubble,
+                TextEditTarget::Bubble { .. } | TextEditTarget::MarginNote { .. } => ToolId::Bubble,
             };
             let preset = self
                 .styles

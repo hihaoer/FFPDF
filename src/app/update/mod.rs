@@ -412,6 +412,46 @@ impl App {
                 self.tab.crop = None;
                 Task::none()
             }
+            Message::ExpandToggle => {
+                self.handle_expand_toggle();
+                Task::none()
+            }
+            Message::ExpandScope(scope) => {
+                if let Some(session) = &mut self.tab.expand {
+                    session.scope = scope;
+                }
+                Task::none()
+            }
+            Message::ExpandRangeInput(raw) => {
+                if let Some(session) = &mut self.tab.expand {
+                    session.range_input = raw;
+                }
+                Task::none()
+            }
+            Message::ExpandDirection(dir) => {
+                if let Some(session) = &mut self.tab.expand {
+                    session.direction = dir;
+                }
+                Task::none()
+            }
+            Message::ExpandRatio(ratio) => {
+                if let Some(session) = &mut self.tab.expand {
+                    session.ratio = ratio.clamp(ui::expand::MIN_RATIO, ui::expand::MAX_RATIO);
+                }
+                Task::none()
+            }
+            Message::ExpandReset => {
+                self.handle_expand_reset();
+                Task::none()
+            }
+            Message::ExpandApply => {
+                self.handle_expand_apply();
+                Task::none()
+            }
+            Message::ExpandCancel => {
+                self.tab.expand = None;
+                Task::none()
+            }
             Message::InsertBlankPage => {
                 self.handle_insert_blank_page();
                 Task::none()
@@ -521,6 +561,10 @@ impl App {
             }
             Message::SetAccentStyle(accent) => {
                 self.handle_set_accent_style(accent);
+                Task::none()
+            }
+            Message::SetMarginNoteExpandAll(expand_all) => {
+                self.handle_set_margin_note_expand_all(expand_all);
                 Task::none()
             }
             Message::ToggleRemember => {

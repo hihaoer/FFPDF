@@ -98,6 +98,29 @@ impl Viewer {
         self.viewport
     }
 
+    pub fn scroll_y(&self) -> f64 {
+        self.scroll_y
+    }
+
+    /// Keeps the reader's text zoom unchanged after widening a page for margin notes,
+    /// switching to `Fit::Manual` and panning horizontally so the newly added right
+    /// margin is clearly visible inside the viewport.
+    pub fn preserve_zoom_and_focus_right_margin(&mut self, page: u32, zoom: f32, scroll_y: f64) {
+        self.fit = Fit::Manual;
+        self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        self.scroll_y = scroll_y;
+        let page_w = self.size(page).width as f64 * self.ppp();
+        let page_left = self.page_left(page);
+        let page_right = page_left + page_w;
+        let vp_w = self.viewport.width as f64;
+        if page_w + 32.0 > vp_w {
+            self.scroll_x = (page_right - vp_w + 24.0).max(page_left - 16.0);
+        } else {
+            self.scroll_x = (page_left + page_w * 0.5 - vp_w * 0.5).max(0.0);
+        }
+        self.clamp();
+    }
+
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
     }

@@ -23,6 +23,7 @@ impl App {
         if self.dialog.is_some()
             || self.presenting()
             || self.tab.crop.is_some()
+            || self.tab.expand.is_some()
             || self.tab.viewer.page_count() == 0
         {
             return;
@@ -77,6 +78,7 @@ impl App {
                     // without changing the active page or jumping the viewport.
                     self.gesture.pending_rotate_start_angle = Some(current_angle);
                     self.tab.crop = None;
+                    self.tab.expand = None;
                     let mut next = self.tab.edits.current().clone();
                     next.rotate_slots(&targets, quarter_turns.rem_euclid(4) as u8);
                     self.commit_edit_in_place(next);
@@ -269,6 +271,15 @@ impl App {
                         self.tab.viewer.press(at, granularity, extend);
                     }
                 } else {
+                    if !self.presenting()
+                        && granularity == crate::engine::Granularity::Word
+                        && let Some(hit) = self.annotation_page_hit(at)
+                        && self.tab.annotation.try_edit_margin_note_at(hit)
+                    {
+                        self.gesture.annotation_consumed_press = true;
+                        self.tab.viewer.clear_selection();
+                        return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);
+                    }
                     self.gesture.annotation_consumed_press = false;
                     self.tab.viewer.press(at, granularity, extend);
                 }
@@ -406,8 +417,7 @@ impl App {
     ) -> Task<Message> {
         use crate::annotation::model::TextMarkupKind;
         use ui::context_menu::{
-            Action, ContextMenu, HIGHLIGHT_SWATCHES, SQUIGGLY_COLOR, STRIKEOUT_COLOR,
-            UNDERLINE_COLOR,
+            Action, ContextMenu, SQUIGGLY_COLOR, STRIKEOUT_COLOR, UNDERLINE_COLOR,
         };
 
         let Some(menu) = self.context_menu.take() else {
@@ -492,28 +502,11 @@ impl App {
                 Task::none()
             }
             (ContextMenu::TextSelection { pages, .. }, Action::AddNote) => {
-                let first_anchor = pages
-                    .first()
-                    .and_then(|(source, quads)| quads.first().map(|&(a, b)| (*source, a, b)));
-                if self.tab.annotation.add_text_markup(
-                    pages,
-                    TextMarkupKind::Highlight,
-                    HIGHLIGHT_SWATCHES[0].0,
-                    0.38,
-                ) {
-                    self.record_annotation_undo();
-                }
                 self.tab.viewer.clear_selection();
-                if let Some((source, a, b)) = first_anchor
-                    && let Some(view) = self.annotation_page_view(source)
-                {
-                    let p0 = view.paper_norm_to_screen(a);
-                    let p1 = view.paper_norm_to_screen(b);
-                    let tip = Point::new(p0.x.max(p1.x) + 4.0, (p0.y + p1.y) * 0.5);
-                    self.tab.annotation.begin_bubble_note_at(source, view, tip);
-                    return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);
-                }
-                Task::none()
+                let Some((source, quads)) = pages.into_iter().find(|(_, q)| !q.is_empty()) else {
+                    return Task::none();
+                };
+                self.begin_margin_note_with_auto_expand(source, quads)
             }
             (
                 ContextMenu::TextSelection {
@@ -566,6 +559,116 @@ impl App {
             }
             _ => Task::none(),
         }
+    }
+
+    pub(super) fn begin_margin_note_with_auto_expand(
+        &mut self,
+        source: u32,
+        quads: Vec<(
+            crate::annotation::geometry::NormPoint,
+            crate::annotation::geometry::NormPoint,
+        )>,
+    ) -> Task<Message> {
+        const MIN_MARGIN_PT: f32 = 160.0;
+
+        let Some(slot) = self.tab.viewer_order.slot_of(source) else {
+            return Task::none();
+        };
+        let cur_w_pt = self.tab.viewer.size(slot).width.max(1.0);
+        let turns = self.tab.edits.current().rotation_of(source) % 4;
+        let crop = self
+            .tab
+            .edits
+            .current()
+            .crop_of(source)
+            .unwrap_or(engine::NormalizedCrop::FULL);
+
+        // For rotated pages fall back cleanly to an anchored bubble note.
+        if turns != 0 {
+            if let Some(&(a, b)) = quads.first()
+                && let Some(view) = self.annotation_page_view(source)
+            {
+                let p0 = view.paper_norm_to_screen(a);
+                let p1 = view.paper_norm_to_screen(b);
+                let tip = Point::new(p0.x.max(p1.x) + 4.0, (p0.y + p1.y) * 0.5);
+                self.tab.annotation.begin_bubble_note_at(source, view, tip);
+                return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);
+            }
+            return Task::none();
+        }
+
+        let orig_right_norm = self
+            .tab
+            .annotation
+            .saved_margin_split(source)
+            .unwrap_or(1.0);
+        let span_x = (crop.x1 - crop.x0).max(engine::NormalizedCrop::MIN_SPAN);
+        let right_margin_norm = (crop.x1 - orig_right_norm).max(0.0);
+        let right_margin_pt = (right_margin_norm / span_x) * cur_w_pt;
+
+        if right_margin_pt >= MIN_MARGIN_PT || self.document_busy() {
+            if let Some(view) = self.annotation_page_view(source) {
+                let x0 = if right_margin_pt >= MIN_MARGIN_PT {
+                    orig_right_norm
+                } else {
+                    (crop.x1 - span_x * 0.28).max(crop.x0 + span_x * 0.65)
+                };
+                self.tab
+                    .annotation
+                    .begin_margin_note(source, view, quads, x0, crop.x1);
+                return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);
+            }
+            return Task::none();
+        }
+
+        // Automatically widen the page on the right by clamp(40% * orig_w, 180pt, 280pt).
+        let orig_w_pt = ((orig_right_norm - crop.x0).max(0.2) / span_x) * cur_w_pt;
+        let target_margin_pt = (0.40 * orig_w_pt).clamp(180.0, 280.0);
+        let need_pt = (target_margin_pt - right_margin_pt).max(MIN_MARGIN_PT);
+        let add_ratio = (need_pt / cur_w_pt).clamp(0.15, 1.20);
+        let visual_expand = engine::NormalizedCrop::from_bounds(0.0, 0.0, 1.0 + add_ratio, 1.0);
+
+        let page_count = self.tab.viewer.page_count();
+        let target_slots: Vec<u32> = if self.hidden.margin_note_expand_all {
+            (0..page_count)
+                .filter(|&s| {
+                    let src = self.tab.edits.current().order.source_at(s);
+                    let c = self
+                        .tab
+                        .edits
+                        .current()
+                        .crop_of(src)
+                        .unwrap_or(engine::NormalizedCrop::FULL);
+                    let base = self.tab.annotation.saved_margin_split(src).unwrap_or(1.0);
+                    let sp = (c.x1 - c.x0).max(engine::NormalizedCrop::MIN_SPAN);
+                    let w = self.tab.viewer.size(s).width.max(1.0);
+                    ((c.x1 - base).max(0.0) / sp) * w < MIN_MARGIN_PT
+                })
+                .collect()
+        } else {
+            vec![slot]
+        };
+
+        let mut next = self.tab.edits.current().clone();
+        next.crop_slots(&target_slots, visual_expand);
+        let new_crop = next
+            .crop_of(source)
+            .unwrap_or(engine::NormalizedCrop::FULL);
+        let pending_note = crate::app::types::PendingMarginNote {
+            source,
+            quads,
+            margin_x0_norm: orig_right_norm,
+            margin_x1_norm: new_crop.x1,
+            prev_zoom: self.tab.viewer.zoom(),
+            prev_scroll_y: self.tab.viewer.scroll_y(),
+        };
+        self.tab.crop = None;
+        self.tab.expand = None;
+        self.commit_edit_in_place(next);
+        if let Some(pending) = self.jobs.pending_edit.as_mut() {
+            pending.after_expand_note = Some(pending_note);
+        }
+        Task::none()
     }
 
     pub(super) fn handle_go_to_outline(&mut self, index: usize) {
@@ -657,6 +760,7 @@ impl App {
                 self.gesture.annotation_space_held = false;
             } else {
                 self.tab.crop = None;
+                self.tab.expand = None;
                 // Entering annotation mode: snap popover spring to its initial
                 // expanded/hidden target so the whole cluster slides in together.
                 let want = self.tab.annotation.should_show_properties();
@@ -697,6 +801,9 @@ impl App {
             return Task::none();
         } else if self.tab.crop.is_some() {
             self.tab.crop = None;
+            return Task::none();
+        } else if self.tab.expand.is_some() {
+            self.tab.expand = None;
             return Task::none();
         } else if self.tab.find.open {
             return self.close_find();

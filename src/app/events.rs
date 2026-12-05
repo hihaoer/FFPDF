@@ -162,7 +162,7 @@ impl App {
                     ..file_drop::State::default()
                 };
                 let pending = self.jobs.pending_edit.take().unwrap();
-                self.complete_edit(info, pending);
+                let _ = self.complete_edit(info, pending);
                 self.notify(self.language.inserted_pages(count), Tone::Info);
             }
             engine::Event::Edited { request, info } => {
@@ -173,7 +173,7 @@ impl App {
                     return Task::none();
                 }
                 let pending = self.jobs.pending_edit.take().unwrap();
-                self.complete_edit(info, pending);
+                return self.complete_edit(info, pending);
             }
             engine::Event::EditFailed {
                 request,
@@ -528,12 +528,17 @@ impl App {
             .then(|| self.jobs.pending_job.take().unwrap())
     }
 
-    pub(super) fn complete_edit(&mut self, info: Arc<DocInfo>, pending: PendingEdit) {
+    pub(super) fn complete_edit(
+        &mut self,
+        info: Arc<DocInfo>,
+        pending: PendingEdit,
+    ) -> Task<Message> {
         let PendingEdit {
             previous,
             animation,
             focus,
             selection,
+            after_expand_note,
             ..
         } = pending;
         let offset = self.tab.organizer.offset;
@@ -545,6 +550,8 @@ impl App {
             .copied()
             .filter(|source| {
                 rotation(previous.current(), *source) != rotation(self.tab.edits.current(), *source)
+                    || previous.current().crop_of(*source)
+                        != self.tab.edits.current().crop_of(*source)
             })
             .collect();
 
@@ -610,6 +617,27 @@ impl App {
         if self.tab.find.open {
             self.search();
         }
+
+        if let Some(note) = after_expand_note
+            && let Some(slot) = self.tab.viewer_order.slot_of(note.source)
+        {
+            self.tab.viewer.preserve_zoom_and_focus_right_margin(
+                slot,
+                note.prev_zoom,
+                note.prev_scroll_y,
+            );
+            if let Some(view) = self.annotation_page_view(note.source) {
+                self.tab.annotation.begin_margin_note(
+                    note.source,
+                    view,
+                    note.quads,
+                    note.margin_x0_norm,
+                    note.margin_x1_norm,
+                );
+                return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);
+            }
+        }
+        Task::none()
     }
 
     pub(super) fn apply_saved_document(&mut self, info: Arc<DocInfo>) {
@@ -753,6 +781,14 @@ impl App {
             && matches!(key, Key::Named(Named::Enter))
         {
             return self.handle(Message::CropApply);
+        }
+        if self.tab.expand.is_some()
+            && self.dialog.is_none()
+            && !self.tab.find.open
+            && modifiers.is_empty()
+            && matches!(key, Key::Named(Named::Enter))
+        {
+            return self.handle(Message::ExpandApply);
         }
 
         let Some(action) = shortcuts::resolve(self.shortcut_context(), &key, modifiers) else {

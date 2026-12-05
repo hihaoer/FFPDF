@@ -96,6 +96,7 @@ impl App {
         self.clone_drag_slot = None;
         self.dialog = None;
         self.tab.crop = None;
+        self.tab.expand = None;
         self.dialog_motion = Tween::new(0.0);
         self.jobs.dialog_serial += 1;
         self.edit_animation = None;
@@ -444,6 +445,7 @@ impl App {
         self.clone_drag_slot = None;
         self.dialog = None;
         self.tab.crop = None;
+        self.tab.expand = None;
         self.dialog_motion = Tween::new(0.0);
         self.jobs.next_dialog_serial();
         self.jobs.next_estimate_revision();
@@ -711,6 +713,7 @@ impl App {
             animation,
             focus,
             selection,
+            after_expand_note: None,
         });
         self.close_more_menu();
     }
@@ -774,6 +777,7 @@ impl App {
 
         if mode != self.tab.view_mode && mode == ViewMode::Organizer {
             self.tab.crop = None;
+            self.tab.expand = None;
             self.cancel_sidebar_resize();
             native_window::set_grabbing_cursor(false);
             self.tab.reader_sidebar_open = self.sidebar.open;

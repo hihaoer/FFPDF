@@ -252,20 +252,25 @@ impl<'p> Session<'_, 'p> {
                         });
                         return;
                     }
-                    if let Some(snapshot) = annotations.filter(|s| s.has_any_annotations()) {
+                    if let Some(snapshot) = annotations.filter(|s| s.has_any_payload()) {
                         let mut extracted_pages = std::collections::HashMap::new();
+                        let mut extracted_splits = std::collections::HashMap::new();
                         for (new_slot, &old_slot) in pages.iter().enumerate() {
                             if let Some(list) = snapshot.pages.get(&old_slot)
                                 && !list.is_empty()
                             {
                                 extracted_pages.insert(new_slot as u32, list.clone());
                             }
+                            if let Some(&split) = snapshot.page_margin_splits.get(&old_slot) {
+                                extracted_splits.insert(new_slot as u32, split);
+                            }
                         }
-                        if !extracted_pages.is_empty() {
+                        if !extracted_pages.is_empty() || !extracted_splits.is_empty() {
                             let extracted_snapshot =
                                 crate::annotation::rasterize::AnnotationExportSnapshot {
                                     visible: snapshot.visible,
                                     pages: extracted_pages,
+                                    page_margin_splits: extracted_splits,
                                 };
                             if let Err(error) =
                                 crate::annotation::pdf_sync::apply_annotations_to_document(

@@ -10,10 +10,12 @@ use iced::{Color, Point, Rectangle, Size};
 use super::bbox::Handle;
 use super::bubble;
 use super::geometry::{PageView, PaperFrame, VisPoint};
-use super::interaction::{bubble_tail_info, live_bubble_edit_rect, type_widget_info};
+use super::interaction::{
+    TextEditTarget, bubble_tail_info, live_bubble_edit_rect, type_widget_info,
+};
 use super::model::{
     Annotation, PageSourceId, RectBorderStyle, Shape, TextKind, TextMarkupKind,
-    layout_text_paragraphs, rgba_with_opacity,
+    layout_text_paragraphs, margin_note_card_layout, margin_note_leader, rgba_with_opacity,
 };
 use super::paths;
 use super::state::AnnotationState;
@@ -124,9 +126,29 @@ pub fn draw_page_annotations<'a>(
         // in upright screen space so it aligns with the horizontal IME overlay.
         if let Some(edit) = state.active_text_edit()
             && edit.source == source
-            && let Some((body_rect, tail, metrics)) = live_bubble_edit_rect(edit, view)
         {
-            bubble::draw_bubble_backdrop(frame, body_rect, tail, metrics.font_px, edit.style);
+            if let Some((body_rect, tail, metrics)) = live_bubble_edit_rect(edit, view) {
+                bubble::draw_bubble_backdrop(frame, body_rect, tail, metrics.font_px, edit.style);
+            } else if let TextEditTarget::MarginNote {
+                quads,
+                box_a,
+                box_b,
+            } = &edit.target
+            {
+                let live_text = edit.content.text();
+                view.with_canvas_transform(frame, |frame, paper| {
+                    draw_margin_note(
+                        frame,
+                        quads,
+                        *box_a,
+                        *box_b,
+                        &live_text,
+                        edit.style,
+                        paper,
+                        false,
+                    );
+                });
+            }
         }
     });
 
@@ -409,6 +431,7 @@ fn draw_selection_overlay_local(
         Shape::Rect { .. }
         | Shape::Ellipse { .. }
         | Shape::Freehand { .. }
+        | Shape::MarginNote { .. }
         | Shape::Image { .. } => {
             let bounds = ann.visual_bounds(tf, page_points);
             draw_eight_handle_box(frame, bounds, tf, outline_stroke);
@@ -1010,6 +1033,128 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
             let _ = anchor;
             let fixed_width = matches!(kind, TextKind::Area { .. });
             bubble::draw_bubble(frame, body, *tail, content, font_px, fixed_width, style);
+        }
+        Shape::MarginNote {
+            quads,
+            box_a,
+            box_b,
+            content,
+        } => {
+            draw_margin_note(frame, quads, *box_a, *box_b, content, style, tf, true);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_margin_note(
+    frame: &mut Frame,
+    quads: &[(super::geometry::NormPoint, super::geometry::NormPoint)],
+    box_a: super::geometry::NormPoint,
+    box_b: super::geometry::NormPoint,
+    content: &str,
+    style: super::model::AnnotationStyle,
+    tf: PaperFrame,
+    draw_text: bool,
+) {
+    let unit_px = tf.stroke_px(1.0);
+    let accent = rgba_with_opacity(style.color, style.opacity);
+    let highlight_fill = Color {
+        a: (0.34 * style.opacity).clamp(0.08, 0.7),
+        ..accent
+    };
+    let card_bg = Color::from_rgba(
+        (0.92 + accent.r * 0.08).min(1.0),
+        (0.92 + accent.g * 0.08).min(1.0),
+        (0.92 + accent.b * 0.08).min(1.0),
+        (0.97 * style.opacity).clamp(0.15, 1.0),
+    );
+    let border_color = Color {
+        a: (0.58 * style.opacity).clamp(0.12, 0.9),
+        ..accent
+    };
+    let leader_color = Color {
+        a: (0.85 * style.opacity).clamp(0.15, 1.0),
+        ..accent
+    };
+    let text_color = Color::from_rgba(0.14, 0.15, 0.17, style.opacity.clamp(0.1, 1.0));
+
+    // 1. Source text highlight quads.
+    for &(a, b) in quads {
+        let (rect, radius) = paths::highlight_quad_screen(a, b, tf, unit_px);
+        frame.fill(&rounded_rect_path(rect, radius), highlight_fill);
+    }
+
+    // 2. Comment card layout + smooth cubic Bezier leader line linking highlight -> card.
+    let (card, text_rect, m) = margin_note_card_layout(box_a, box_b, content, style, tf);
+    if let Some((start, c1, c2, end)) = margin_note_leader(quads, card, tf) {
+        let leader = Path::new(|b| {
+            b.move_to(start);
+            b.bezier_curve_to(c1, c2, end);
+        });
+        frame.stroke(
+            &leader,
+            Stroke::default()
+                .with_width((1.45 * unit_px).clamp(1.0, 4.0))
+                .with_color(leader_color)
+                .with_line_cap(LineCap::Round),
+        );
+        let dot_r = (2.4 * unit_px).clamp(1.8, 5.0);
+        frame.fill(&Path::circle(start, dot_r), leader_color);
+        frame.fill(&Path::circle(end, dot_r), leader_color);
+    }
+
+    // 3. Soft card shadow + surface + left accent bar + crisp border.
+    let shadow_rect = Rectangle::new(
+        Point::new(card.x, card.y + (1.5 * unit_px).clamp(1.0, 4.0)),
+        card.size(),
+    );
+    frame.fill(
+        &rounded_rect_path(shadow_rect, m.radius),
+        Color::from_rgba(0.0, 0.0, 0.0, 0.08 * style.opacity),
+    );
+    let card_path = rounded_rect_path(card, m.radius);
+    frame.fill(&card_path, card_bg);
+
+    let bar_rect = Rectangle::new(
+        Point::new(card.x + 1.0, card.y + 1.5),
+        Size::new(m.accent_bar, (card.height - 3.0).max(2.0)),
+    );
+    frame.fill(&rounded_rect_path(bar_rect, m.accent_bar * 0.5), accent);
+
+    frame.stroke(
+        &card_path,
+        Stroke::default()
+            .with_width((1.0 * unit_px).clamp(0.75, 2.5))
+            .with_color(border_color),
+    );
+
+    // 4. Wrapped comment text.
+    if draw_text && !content.is_empty() {
+        let (paragraphs, _) = layout_text_paragraphs(
+            content,
+            m.font_px,
+            text_rect.width,
+            m.line_height,
+            style.paragraph_spacing,
+        );
+        for para in paragraphs {
+            if para.y_offset >= text_rect.height {
+                break;
+            }
+            if para.text.is_empty() {
+                continue;
+            }
+            frame.fill_text(CanvasText {
+                content: para.text.to_string(),
+                position: Point::new(text_rect.x, text_rect.y + para.y_offset),
+                max_width: text_rect.width,
+                color: text_color,
+                size: m.font_px.into(),
+                line_height: iced::widget::text::LineHeight::Relative(m.line_height),
+                font: crate::ui::font(),
+                shaping: iced::widget::text::Shaping::Advanced,
+                ..CanvasText::default()
+            });
         }
     }
 }

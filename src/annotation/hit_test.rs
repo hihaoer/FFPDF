@@ -182,7 +182,7 @@ pub fn hit_annotation(
             }
             false
         }
-        Shape::Text { .. } | Shape::Bubble { .. } => {
+        Shape::Text { .. } | Shape::Bubble { .. } | Shape::MarginNote { .. } => {
             let pad = tf.px_to_vis(4.0);
             ann.visual_bounds(tf, page_points)
                 .inflate(pad, pad)

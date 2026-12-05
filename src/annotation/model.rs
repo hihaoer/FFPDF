@@ -276,6 +276,25 @@ impl AnnotationStyle {
             end_cap: EndpointStyle::Triangle,
         }
     }
+
+    pub fn default_margin_note() -> Self {
+        Self {
+            color: [0.92, 0.58, 0.08, 1.0], // Warm Amber accent for leader + highlight + left bar
+            stroke_width: 1.5,
+            opacity: 1.0,
+            fill_enabled: true,
+            fill_color: [1.0, 0.985, 0.93, 1.0], // Soft warm note card surface
+            font_size: 11.5,
+            line_height: 1.4,
+            paragraph_spacing: 1.8,
+            corner_radius: 6.0,
+            stroke_pattern: StrokePattern::Solid,
+            dash_scale: 1.0,
+            rect_border: RectBorderStyle::Normal,
+            start_cap: EndpointStyle::None,
+            end_cap: EndpointStyle::Triangle,
+        }
+    }
 }
 
 /// Illustrator / VectorCraft text object kind:
@@ -370,6 +389,126 @@ pub enum Shape {
         height: u32,
         png: super::image_store::ImageBytes,
     },
+    /// Word-style margin callout note: highlighted source text `quads` linked by a live
+    /// leader curve to a draggable, resizable comment card (`box_a..box_b`).
+    MarginNote {
+        quads: Vec<(NormPoint, NormPoint)>,
+        box_a: NormPoint,
+        box_b: NormPoint,
+        content: String,
+    },
+}
+
+/// Shared visual layout metrics for a [`Shape::MarginNote`] card.
+#[derive(Debug, Clone, Copy)]
+pub struct MarginNoteMetrics {
+    pub font_px: f32,
+    pub pad_x: f32,
+    pub pad_y: f32,
+    pub accent_bar: f32,
+    pub radius: f32,
+    pub line_height: f32,
+}
+
+impl MarginNoteMetrics {
+    pub fn for_font(font_px: f32) -> Self {
+        let font_px = font_px.max(6.0);
+        Self {
+            font_px,
+            pad_x: (font_px * 0.65).clamp(6.0, 14.0),
+            pad_y: (font_px * 0.50).clamp(5.0, 11.0),
+            accent_bar: (font_px * 0.28).clamp(2.5, 4.5),
+            radius: (font_px * 0.45).clamp(4.0, 9.0),
+            line_height: 1.4,
+        }
+    }
+}
+
+/// Computes the screen-space `(card_rect, text_rect, metrics)` for a [`Shape::MarginNote`].
+/// Shared between `model.rs`, `render.rs`, `rasterize.rs`, and the inline IME editor.
+pub fn margin_note_card_layout(
+    box_a: NormPoint,
+    box_b: NormPoint,
+    content: &str,
+    style: AnnotationStyle,
+    tf: PaperFrame,
+) -> (iced::Rectangle, iced::Rectangle, MarginNoteMetrics) {
+    let font_px = tf.stroke_px(style.font_size).max(6.0);
+    let m = MarginNoteMetrics::for_font(font_px);
+    let p0 = tf.norm_to_screen(box_a);
+    let p1 = tf.norm_to_screen(box_b);
+    let tl = iced::Point::new(p0.x.min(p1.x), p0.y.min(p1.y));
+    let min_w = m.font_px * 5.0 + m.pad_x * 2.0 + m.accent_bar;
+    let card_w = (p1.x - p0.x).abs().max(min_w);
+    let inner_w = (card_w - m.pad_x * 2.0 - m.accent_bar).max(m.font_px * 3.0);
+    let measured = measure_text_px(
+        content,
+        m.font_px,
+        inner_w,
+        m.line_height,
+        style.paragraph_spacing,
+    );
+    let min_h = (m.font_px * m.line_height * 2.0) + m.pad_y * 2.0;
+    let card_h = (p1.y - p0.y)
+        .abs()
+        .max(measured.height + m.pad_y * 2.0)
+        .max(min_h);
+    let card = iced::Rectangle::new(tl, Size::new(card_w, card_h));
+    let text_rect = iced::Rectangle::new(
+        iced::Point::new(card.x + m.accent_bar + m.pad_x, card.y + m.pad_y),
+        Size::new(inner_w, (card.height - m.pad_y * 2.0).max(m.font_px * m.line_height)),
+    );
+    (card, text_rect, m)
+}
+
+/// Computes the cubic Bezier leader curve `(start, c1, c2, end)` linking highlighted
+/// source text `quads` to the margin note `card` in screen space.
+pub fn margin_note_leader(
+    quads: &[(NormPoint, NormPoint)],
+    card: iced::Rectangle,
+    tf: PaperFrame,
+) -> Option<(iced::Point, iced::Point, iced::Point, iced::Point)> {
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut anchor_rect: Option<iced::Rectangle> = None;
+    for &(a, b) in quads {
+        let p0 = tf.norm_to_screen(a);
+        let p1 = tf.norm_to_screen(b);
+        let r = iced::Rectangle::new(
+            iced::Point::new(p0.x.min(p1.x), p0.y.min(p1.y)),
+            Size::new((p1.x - p0.x).abs(), (p1.y - p0.y).abs()),
+        );
+        min_x = min_x.min(r.x);
+        max_x = max_x.max(r.x + r.width);
+        if anchor_rect.is_none() {
+            anchor_rect = Some(r);
+        }
+    }
+    let first = anchor_rect?;
+    let text_mid_x = (min_x + max_x) * 0.5;
+    let card_on_right = card.center_x() >= text_mid_x;
+    let attach_y = (card.y + 14.0).clamp(
+        card.y + card.height * 0.20,
+        card.y + card.height * 0.80,
+    );
+    let (start, end, dir) = if card_on_right {
+        (
+            iced::Point::new(first.x + first.width, first.center_y()),
+            iced::Point::new(card.x, attach_y),
+            1.0_f32,
+        )
+    } else {
+        (
+            iced::Point::new(first.x, first.center_y()),
+            iced::Point::new(card.x + card.width, attach_y),
+            -1.0_f32,
+        )
+    };
+    let span = ((end.x - start.x) * dir).max(18.0);
+    let handle = (span * 0.48).min(80.0);
+    let c1 = iced::Point::new(start.x + dir * handle, start.y);
+    let c2 = iced::Point::new(end.x - dir * handle, end.y);
+    Some((start, c1, c2, end))
 }
 
 /// Positioned paragraph slice produced by [`layout_text_paragraphs`].
@@ -510,7 +649,10 @@ impl Annotation {
     pub fn supports_rotation(&self) -> bool {
         !matches!(
             self.shape,
-            Shape::Line { .. } | Shape::Arrow { .. } | Shape::Highlight { .. }
+            Shape::Line { .. }
+                | Shape::Arrow { .. }
+                | Shape::Highlight { .. }
+                | Shape::MarginNote { .. }
         )
     }
 
@@ -549,6 +691,7 @@ impl Annotation {
             Shape::Freehand { .. } => ToolId::Freehand,
             Shape::Text { .. } => ToolId::Text,
             Shape::Bubble { .. } => ToolId::Bubble,
+            Shape::MarginNote { .. } => ToolId::Bubble,
             Shape::Image { .. } => ToolId::Select,
         }
     }
@@ -686,6 +829,17 @@ impl Annotation {
                         )
                     }
                 }
+            }
+            Shape::MarginNote {
+                box_a,
+                box_b,
+                content,
+                ..
+            } => {
+                let (card, _, _) = margin_note_card_layout(*box_a, *box_b, content, self.style, tf);
+                let tl = tf.screen_to_vis(card.position());
+                let br = tf.screen_to_vis(iced::Point::new(card.x + card.width, card.y + card.height));
+                VisRect::from_points(tl, br)
             }
         }
     }
@@ -835,7 +989,10 @@ impl Annotation {
                     }
                 }
             }
-            Shape::Line { .. } | Shape::Arrow { .. } | Shape::Highlight { .. } => unreachable!(),
+            Shape::Line { .. }
+            | Shape::Arrow { .. }
+            | Shape::Highlight { .. }
+            | Shape::MarginNote { .. } => unreachable!(),
         };
 
         Self {
@@ -847,30 +1004,38 @@ impl Annotation {
     }
 
     /// Ensures at least a grabbable portion of this annotation stays inside the
-    /// visible page bounds `[0, aspect] x [0, 1]` so it can never be lost off-page.
-    pub fn clamped_visible_on_page(&self, tf: PaperFrame, page_points: Size) -> Self {
-        let bounds = self.rotated_visual_bounds(tf, page_points);
+    /// visible (cropped or expanded) page bounds so it can never be lost off-page.
+    pub fn clamped_visible_on_page(&self, view: PageView) -> Self {
+        let tf = view.paper_frame();
+        let bounds = self.rotated_visual_bounds(tf, tf.page_points);
         let aspect = tf.aspect();
+        let vis_x0 = view.crop.x0 * aspect;
+        let vis_x1 = view.crop.x1 * aspect;
+        let vis_y0 = view.crop.y0;
+        let vis_y1 = view.crop.y1;
+        let span_x = (vis_x1 - vis_x0).max(1e-4);
+        let span_y = (vis_y1 - vis_y0).max(1e-4);
+
         let min_x = tf
             .px_to_vis(16.0)
             .min(bounds.width().max(tf.px_to_vis(8.0)) * 0.5)
-            .min(aspect * 0.5);
+            .min(span_x * 0.5);
         let min_y = tf
             .px_to_vis(16.0)
             .min(bounds.height().max(tf.px_to_vis(8.0)) * 0.5)
-            .min(0.5);
+            .min(span_y * 0.5);
 
-        let dx = if bounds.x1 < min_x {
-            min_x - bounds.x1
-        } else if bounds.x0 > aspect - min_x {
-            (aspect - min_x) - bounds.x0
+        let dx = if bounds.x1 < vis_x0 + min_x {
+            (vis_x0 + min_x) - bounds.x1
+        } else if bounds.x0 > vis_x1 - min_x {
+            (vis_x1 - min_x) - bounds.x0
         } else {
             0.0
         };
-        let dy = if bounds.y1 < min_y {
-            min_y - bounds.y1
-        } else if bounds.y0 > 1.0 - min_y {
-            (1.0 - min_y) - bounds.y0
+        let dy = if bounds.y1 < vis_y0 + min_y {
+            (vis_y0 + min_y) - bounds.y1
+        } else if bounds.y0 > vis_y1 - min_y {
+            (vis_y1 - min_y) - bounds.y0
         } else {
             0.0
         };
@@ -963,6 +1128,18 @@ impl Annotation {
                 width: *width,
                 height: *height,
                 png: png.clone(),
+            },
+            // Interactive translation moves ONLY the comment card; source `quads` stay anchored!
+            Shape::MarginNote {
+                quads,
+                box_a,
+                box_b,
+                content,
+            } => Shape::MarginNote {
+                quads: quads.clone(),
+                box_a: map(*box_a),
+                box_b: map(*box_b),
+                content: content.clone(),
             },
         };
         Self {
@@ -1085,6 +1262,23 @@ impl Annotation {
                 height: *height,
                 png: png.clone(),
             },
+            // Resizing scales ONLY the comment card; source `quads` stay anchored!
+            Shape::MarginNote {
+                quads,
+                box_a,
+                box_b,
+                content,
+            } => {
+                let p0 = scale.apply(tf.norm_to_vis(*box_a));
+                let p1 = scale.apply(tf.norm_to_vis(*box_b));
+                let r = VisRect::from_points(p0, p1);
+                Shape::MarginNote {
+                    quads: quads.clone(),
+                    box_a: tf.vis_to_norm(VisPoint::new(r.x0, r.y0)),
+                    box_b: tf.vis_to_norm(VisPoint::new(r.x1, r.y1)),
+                    content: content.clone(),
+                }
+            }
         };
         Self {
             id: self.id,
@@ -1146,7 +1340,7 @@ impl Annotation {
                         out.style.stroke_width = (out.style.stroke_width * factor).clamp(0.5, 64.0);
                     }
                 }
-                Shape::Text { .. } | Shape::Bubble { .. } => {
+                Shape::Text { .. } | Shape::Bubble { .. } | Shape::MarginNote { .. } => {
                     out.style.font_size = (out.style.font_size * factor).clamp(6.0, 240.0);
                 }
                 Shape::Highlight { .. } | Shape::Image { .. } => {}
@@ -1251,6 +1445,20 @@ impl Annotation {
                         png: rpng,
                     }
                 }
+                Shape::MarginNote {
+                    quads,
+                    box_a,
+                    box_b,
+                    content,
+                } => Shape::MarginNote {
+                    quads: quads
+                        .iter()
+                        .map(|(a, b)| (map_norm(*a), map_norm(*b)))
+                        .collect(),
+                    box_a: map_norm(*box_a),
+                    box_b: map_norm(*box_b),
+                    content: content.clone(),
+                },
                 Shape::Text { .. } | Shape::Bubble { .. } => unreachable!(),
             };
             return Self {
@@ -1366,7 +1574,10 @@ impl Annotation {
                     }
                 }
             }
-            Shape::Line { .. } | Shape::Arrow { .. } | Shape::Highlight { .. } => unreachable!(),
+            Shape::Line { .. }
+            | Shape::Arrow { .. }
+            | Shape::Highlight { .. }
+            | Shape::MarginNote { .. } => unreachable!(),
         };
 
         Self {

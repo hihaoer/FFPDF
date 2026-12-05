@@ -2140,6 +2140,7 @@ fn offscreen_previous_page_annotations_do_not_corrupt_next_page_freehand_or_hand
     ann.load_document_annotations(LoadedDocumentAnnotations {
         pages,
         visible: true,
+        ..Default::default()
     });
     ann.mode_open = true;
     ann.active_tool = ToolId::Select;

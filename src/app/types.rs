@@ -132,6 +132,18 @@ pub(crate) struct Opening {
     pub(super) path: PathBuf,
 }
 
+pub(super) struct PendingMarginNote {
+    pub(super) source: u32,
+    pub(super) quads: Vec<(
+        crate::annotation::geometry::NormPoint,
+        crate::annotation::geometry::NormPoint,
+    )>,
+    pub(super) margin_x0_norm: f32,
+    pub(super) margin_x1_norm: f32,
+    pub(super) prev_zoom: f32,
+    pub(super) prev_scroll_y: f64,
+}
+
 pub(super) struct PendingEdit {
     pub(super) request: u64,
     pub(super) doc: u64,
@@ -140,6 +152,7 @@ pub(super) struct PendingEdit {
     pub(super) animation: Option<EditAnimation>,
     pub(super) focus: Option<u32>,
     pub(super) selection: Vec<u32>,
+    pub(super) after_expand_note: Option<PendingMarginNote>,
 }
 
 pub(super) struct PendingJob {
@@ -171,6 +184,7 @@ pub enum ToolbarControl {
     RotateLeft,
     RotateRight,
     Crop,
+    PageExpand,
     Delete,
     Hand,
     Annotate,
@@ -280,6 +294,14 @@ pub enum Message {
     CropReset,
     CropApply,
     CropCancel,
+    ExpandToggle,
+    ExpandScope(crate::ui::expand::ExpandScope),
+    ExpandRangeInput(String),
+    ExpandDirection(crate::ui::expand::ExpandDirection),
+    ExpandRatio(f32),
+    ExpandReset,
+    ExpandApply,
+    ExpandCancel,
     InsertBlankPage,
     DeletePages,
     Extract,
@@ -342,6 +364,7 @@ pub enum Message {
     SetFontRendering(FontRendering),
     SetWheelBehavior(WheelBehavior),
     SetAccentStyle(AccentStyle),
+    SetMarginNoteExpandAll(bool),
     ToggleRemember,
     ToggleOpenInTabs,
     WindowFocus(bool),

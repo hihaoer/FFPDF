@@ -4,6 +4,7 @@ pub mod chrome;
 pub mod context_menu;
 pub mod crop;
 pub mod dialog;
+pub mod expand;
 pub mod file_drop;
 pub mod frosted;
 pub mod icon;
@@ -268,6 +269,17 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                     .padding(padding),
             );
         }
+        if app.tab.view_mode == ViewMode::Reader
+            && !app.immersive
+            && let Some(expand_overlay) = expand::overlay_view(app)
+        {
+            below_chrome = below_chrome.push(
+                container(expand_overlay)
+                    .width(Fill)
+                    .height(Fill)
+                    .padding(padding),
+            );
+        }
         if let Some(text_overlay) = crate::annotation::ui::text_editor_overlay(app, size) {
             below_chrome = below_chrome.push(text_overlay);
         }
@@ -376,6 +388,13 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
         && let Some(crop_bar) = crop::action_bar(app)
     {
         layers = layers.push(crop_bar);
+    }
+
+    if !app.immersive
+        && app.tab.view_mode == ViewMode::Reader
+        && let Some(expand_bar) = expand::action_bar(app)
+    {
+        layers = layers.push(expand_bar);
     }
 
     if !app.presenting()

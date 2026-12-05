@@ -188,9 +188,22 @@ fn background_double_click_maximizes_once_across_toolbar_layouts() {
                     Point::new(edge + read_width + COMPACT_GAP / 2.0, edge + height / 2.0),
                 ));
             } else {
+                let p = windows::plan(&app, width);
+                let center_w =
+                    read_tools_width_at(&app, false, true, p.center_level) + CAPSULE_PADDING_X * 2.0;
+                let left_end = edge + p.left_width;
+                let center_start = (width - center_w) * 0.5;
+                let center_end = center_start + center_w;
+                let right_start = width - edge - ACTION_WIDTH;
                 points.extend([
-                    ("file capsule gap", Point::new(400.0, edge + height / 2.0)),
-                    ("action capsule gap", Point::new(980.0, edge + height / 2.0)),
+                    (
+                        "file capsule gap",
+                        Point::new((left_end + center_start) * 0.5, edge + height / 2.0),
+                    ),
+                    (
+                        "action capsule gap",
+                        Point::new((center_end + right_start) * 0.5, edge + height / 2.0),
+                    ),
                 ]);
             }
 

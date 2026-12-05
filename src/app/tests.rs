@@ -1755,6 +1755,7 @@ fn stale_document_scoped_events_do_not_change_the_current_document() {
         animation: None,
         focus: None,
         selection: Vec::new(),
+        after_expand_note: None,
     });
 
     let _ = app.engine_event(engine::Event::Thumbnail {
@@ -1886,6 +1887,7 @@ fn stale_edit_failure_cannot_roll_back_a_retry() {
             animation: None,
             focus: None,
             selection: Vec::new(),
+            after_expand_note: None,
         });
     };
 
@@ -1926,6 +1928,7 @@ fn wrong_edit_event_family_cannot_complete_the_pending_owner() {
         animation: None,
         focus: None,
         selection: Vec::new(),
+        after_expand_note: None,
     });
 
     let _ = app.engine_event(engine::Event::Imported {
@@ -5013,6 +5016,161 @@ fn right_click_on_text_selection_opens_menu_and_persists_outline_and_markup() {
             .iter()
             .any(|item| item.title == added_title),
         "expected saved outline item {added_title:?} after reopening PDF"
+    );
+    let _ = std::fs::remove_file(saved);
+}
+
+#[test]
+fn manual_expand_and_word_style_auto_expand_margin_note_end_to_end() {
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some() && a.tab.viewer.is_complete()
+    });
+    let orig_w = app.document().unwrap().pages[0].width;
+    let orig_h = app.document().unwrap().pages[0].height;
+    let orig_zoom = app.tab.viewer.zoom();
+
+    // 1. Trigger Word-style AddNote from selected text -> automatically widens page 0 on the right
+    //    while preserving text zoom and opening an inline MarginNote editor.
+    app.tab.viewer.select_all();
+    settle(&mut app, |a| a.tab.viewer.selected_text_preview().is_some());
+    let _ = app.update(Message::Viewer(Interaction::ContextMenu {
+        at: Point::new(200.0, 200.0),
+        window_at: Point::new(400.0, 300.0),
+    }));
+    let _ = app.update(Message::ContextMenuAction(ui::context_menu::Action::AddNote));
+    settle(&mut app, |a| !a.document_busy());
+
+    let widened_w = app.document().unwrap().pages[0].width;
+    let widened_h = app.document().unwrap().pages[0].height;
+    assert!(
+        widened_w > orig_w + 150.0,
+        "expected page width to expand by >= 150pt (orig={orig_w}, widened={widened_w})"
+    );
+    assert!(
+        (widened_h - orig_h).abs() < 1.0,
+        "page height must stay unchanged on right-only expansion"
+    );
+    assert!(
+        (app.tab.viewer.zoom() - orig_zoom).abs() < 0.02,
+        "auto-expand for margin note should preserve reader zoom"
+    );
+    assert!(
+        app.tab.annotation.is_text_editing(),
+        "MarginNote inline editor should open automatically after expansion"
+    );
+
+    // Type note content and commit -> first MarginNote is committed in the right margin.
+    let _ = app.update(Message::Annotation(
+        crate::annotation::AnnotationMessage::TextEditAction(
+            iced::widget::text_editor::Action::Edit(
+                iced::widget::text_editor::Edit::Insert('A'),
+            ),
+        ),
+    ));
+    let _ = app.update(Message::Annotation(
+        crate::annotation::AnnotationMessage::TextEditSubmit,
+    ));
+    let anns_after_first = app.tab.annotation.page_annotations(0).unwrap();
+    assert_eq!(anns_after_first.len(), 1);
+    let first_y0 = match &anns_after_first[0].shape {
+        crate::annotation::model::Shape::MarginNote { box_a, quads, .. } => {
+            assert!(!quads.is_empty());
+            assert!(box_a.x >= 1.0, "card should sit in the expanded right margin");
+            box_a.y
+        }
+        other => panic!("expected MarginNote, got {other:?}"),
+    };
+
+    // 2. Adding a second MarginNote on the same page must NOT widen it again and must
+    //    stack below the first note without overlap!
+    app.tab.viewer.select_all();
+    settle(&mut app, |a| a.tab.viewer.selected_text_preview().is_some());
+    let _ = app.update(Message::Viewer(Interaction::ContextMenu {
+        at: Point::new(200.0, 200.0),
+        window_at: Point::new(400.0, 300.0),
+    }));
+    let _ = app.update(Message::ContextMenuAction(ui::context_menu::Action::AddNote));
+    assert!(
+        !app.document_busy(),
+        "second margin note on already-widened page must open immediately without re-widening"
+    );
+    assert!((app.document().unwrap().pages[0].width - widened_w).abs() < 0.5);
+    let _ = app.update(Message::Annotation(
+        crate::annotation::AnnotationMessage::TextEditAction(
+            iced::widget::text_editor::Action::Edit(
+                iced::widget::text_editor::Edit::Insert('B'),
+            ),
+        ),
+    ));
+    let _ = app.update(Message::Annotation(
+        crate::annotation::AnnotationMessage::TextEditSubmit,
+    ));
+    let anns_after_second = app.tab.annotation.page_annotations(0).unwrap();
+    assert_eq!(anns_after_second.len(), 2);
+    let second_y0 = match &anns_after_second[1].shape {
+        crate::annotation::model::Shape::MarginNote { box_a, .. } => box_a.y,
+        other => panic!("expected second MarginNote, got {other:?}"),
+    };
+    assert!(
+        second_y0 > first_y0 + 0.04,
+        "second margin note ({second_y0}) should stack cleanly below first ({first_y0})"
+    );
+
+    // 3. Moving a MarginNote shifts box_a/box_b while keeping source `quads` anchored in place!
+    let view = app.annotation_page_view(0).unwrap();
+    let paper = view.paper_frame();
+    let moved = anns_after_second[0].translated(paper, 0.02, 0.05);
+    match (&anns_after_second[0].shape, &moved.shape) {
+        (
+            crate::annotation::model::Shape::MarginNote {
+                quads: q1,
+                box_a: a1,
+                ..
+            },
+            crate::annotation::model::Shape::MarginNote {
+                quads: q2,
+                box_a: a2,
+                ..
+            },
+        ) => {
+            assert_eq!(q1, q2, "source highlight quads must stay anchored when moving note card");
+            assert!((a2.y - a1.y - 0.05).abs() < 1e-4);
+        }
+        _ => unreachable!(),
+    }
+
+    // 4. Save widened PDF and reopen -> page_margin_splits persists so adding another note
+    //    after reopen STILL does not widen the page a second time!
+    let saved = std::env::temp_dir().join(format!(
+        "folio-margin-note-expand-{}.pdf",
+        std::process::id()
+    ));
+    let doc_id = app.document().unwrap().id;
+    let _ = app.update(Message::SaveTo {
+        doc: doc_id,
+        serial: app.jobs.dialog_serial,
+        path: Some(saved.clone()),
+    });
+    settle(&mut app, |a| !a.document_busy() && !a.is_dirty());
+    assert!(saved.is_file());
+
+    let (mut reopened, _) = App::boot(Options {
+        file: Some(saved.clone()),
+        ..Options::default()
+    });
+    settle(&mut reopened, |a| {
+        a.tab.opening.is_none()
+            && a.document().is_some()
+            && a.tab.annotation.saved_margin_split(0).is_some()
+    });
+    let reopened_w = reopened.document().unwrap().pages[0].width;
+    assert!(
+        (reopened_w - widened_w).abs() < 1.5,
+        "reopened PDF should keep widened page width (expected {widened_w}, got {reopened_w})"
     );
     let _ = std::fs::remove_file(saved);
 }

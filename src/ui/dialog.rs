@@ -627,6 +627,28 @@ fn view_hidden_options<'a>(app: &'a App, content: Column<'a, Message>) -> Column
         p,
     );
 
+    let margin_expand_choice = |label: &'static str, expand_all: bool| {
+        let active = app.hidden.margin_note_expand_all == expand_all;
+        choice(
+            label,
+            active,
+            true,
+            if active {
+                Message::DialogIgnore
+            } else {
+                Message::SetMarginNoteExpandAll(expand_all)
+            },
+            p,
+        )
+    };
+    let margin_expand_options = segment(
+        vec![
+            margin_expand_choice(lang.pick("当前页", "Current"), false),
+            margin_expand_choice(lang.pick("全部页", "All pages"), true),
+        ],
+        p,
+    );
+
     content
         .push(
             secondary_button(
@@ -711,6 +733,26 @@ fn view_hidden_options<'a>(app: &'a App, content: Column<'a, Message>) -> Column
                 .spacing(4)
                 .width(Fill),
                 container(accent_options).width(140)
+            ]
+            .spacing(12)
+            .align_y(Center),
+        )
+        .push(rule(p))
+        .push(
+            row![
+                column![
+                    text(lang.pick("批注自动加宽范围", "Auto-widen scope for margin notes")).size(13),
+                    note(
+                        lang.pick(
+                            "选中文本右键「增加批注」时自动右侧加宽当前页或全部页面",
+                            "Automatically widen only the current page or all pages when adding a margin note",
+                        ),
+                        p,
+                    )
+                ]
+                .spacing(4)
+                .width(Fill),
+                container(margin_expand_options).width(148)
             ]
             .spacing(12)
             .align_y(Center),

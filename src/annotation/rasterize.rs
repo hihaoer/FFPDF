@@ -25,7 +25,7 @@ use super::bubble::{BubbleMetrics, BubblePalette, BubbleTail, LaidOutItem, layou
 use super::geometry::{PaperFrame, VisPoint};
 use super::model::{
     Annotation, RectBorderStyle, Shape, StrokePattern, TextKind, TextMarkupKind,
-    layout_text_paragraphs, rgba_with_opacity,
+    layout_text_paragraphs, margin_note_card_layout, margin_note_leader, rgba_with_opacity,
 };
 use super::paths;
 
@@ -43,11 +43,19 @@ pub struct AnnotationExportSnapshot {
     /// Annotations keyed by current display slot (`0..page_count`), already rotated
     /// into each page's current visual orientation.
     pub pages: HashMap<u32, Vec<Annotation>>,
+    /// Per-slot original-content-to-total-width ratio (`0.0..1.0`) for pages that have
+    /// been widened on the right for margin notes, persisted so reopening does not
+    /// widen those pages a second time.
+    pub page_margin_splits: HashMap<u32, f32>,
 }
 
 impl AnnotationExportSnapshot {
     pub fn has_any_annotations(&self) -> bool {
         self.pages.values().any(|list| !list.is_empty())
+    }
+
+    pub fn has_any_payload(&self) -> bool {
+        self.has_any_annotations() || !self.page_margin_splits.is_empty()
     }
 
     pub fn has_visible_annotations(&self) -> bool {
@@ -146,6 +154,16 @@ pub fn render_annotations_tight_pixmap(
         min_y = min_y.min(tl.y - pad);
         max_x = max_x.max(br.x + pad);
         max_y = max_y.max(br.y + pad);
+        if let Shape::MarginNote { quads, .. } = &ann.shape {
+            for &(qa, qb) in quads {
+                let p0 = pt_tf.norm_to_screen(qa);
+                let p1 = pt_tf.norm_to_screen(qb);
+                min_x = min_x.min(p0.x.min(p1.x) - 6.0);
+                min_y = min_y.min(p0.y.min(p1.y) - 6.0);
+                max_x = max_x.max(p0.x.max(p1.x) + 6.0);
+                max_y = max_y.max(p0.y.max(p1.y) + 6.0);
+            }
+        }
     }
 
     let x0 = min_x.clamp(0.0, page_points.width);
@@ -775,6 +793,147 @@ fn draw_single_annotation(
                 ox,
                 oy,
             );
+        }
+        Shape::MarginNote {
+            quads,
+            box_a,
+            box_b,
+            content,
+        } => {
+            let accent = rgba_with_opacity(style.color, style.opacity);
+            let highlight_fill = Color {
+                a: (0.34 * style.opacity).clamp(0.08, 0.7),
+                ..accent
+            };
+            let card_bg = Color::from_rgba(
+                (0.92 + accent.r * 0.08).min(1.0),
+                (0.92 + accent.g * 0.08).min(1.0),
+                (0.92 + accent.b * 0.08).min(1.0),
+                (0.97 * style.opacity).clamp(0.15, 1.0),
+            );
+            let border_color = Color {
+                a: (0.58 * style.opacity).clamp(0.12, 0.9),
+                ..accent
+            };
+            let leader_color = Color {
+                a: (0.85 * style.opacity).clamp(0.15, 1.0),
+                ..accent
+            };
+            let text_color = Color::from_rgba(0.14, 0.15, 0.17, style.opacity.clamp(0.1, 1.0));
+
+            for &(a, b) in quads {
+                let (rect, radius) = paths::highlight_quad_screen(a, b, tf, unit_px);
+                if let Some(path) = rounded_rect_skia_path(rect, radius) {
+                    pixmap.fill_path(
+                        &path,
+                        &paint_for(highlight_fill),
+                        FillRule::Winding,
+                        xform,
+                        None,
+                    );
+                }
+            }
+
+            let (card, text_rect, m) = margin_note_card_layout(*box_a, *box_b, content, style, tf);
+            if let Some((start, c1, c2, end)) = margin_note_leader(quads, card, tf) {
+                let mut pb = PathBuilder::new();
+                pb.move_to(start.x, start.y);
+                pb.cubic_to(c1.x, c1.y, c2.x, c2.y, end.x, end.y);
+                if let Some(path) = pb.finish() {
+                    let stroke = Stroke {
+                        width: (1.45 * unit_px).clamp(1.0, 8.0),
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        ..Stroke::default()
+                    };
+                    pixmap.stroke_path(&path, &paint_for(leader_color), &stroke, xform, None);
+                }
+                let dot_r = (2.4 * unit_px).clamp(1.8, 10.0);
+                for pt in [start, end] {
+                    if let Some(dot) = PathBuilder::from_circle(pt.x, pt.y, dot_r) {
+                        pixmap.fill_path(
+                            &dot,
+                            &paint_for(leader_color),
+                            FillRule::Winding,
+                            xform,
+                            None,
+                        );
+                    }
+                }
+            }
+
+            let shadow_rect = Rectangle::new(
+                Point::new(card.x, card.y + (1.5 * unit_px).clamp(1.0, 6.0)),
+                card.size(),
+            );
+            if let Some(shadow_path) = rounded_rect_skia_path(shadow_rect, m.radius) {
+                pixmap.fill_path(
+                    &shadow_path,
+                    &paint_for(Color::from_rgba(0.0, 0.0, 0.0, 0.08 * style.opacity)),
+                    FillRule::Winding,
+                    xform,
+                    None,
+                );
+            }
+            if let Some(card_path) = rounded_rect_skia_path(card, m.radius) {
+                pixmap.fill_path(&card_path, &paint_for(card_bg), FillRule::Winding, xform, None);
+                let bar_rect = Rectangle::new(
+                    Point::new(card.x + 1.0, card.y + 1.5),
+                    Size::new(m.accent_bar, (card.height - 3.0).max(2.0)),
+                );
+                if let Some(bar_path) = rounded_rect_skia_path(bar_rect, m.accent_bar * 0.5) {
+                    pixmap.fill_path(
+                        &bar_path,
+                        &paint_for(accent),
+                        FillRule::Winding,
+                        xform,
+                        None,
+                    );
+                }
+                let border_stroke = Stroke {
+                    width: (1.0 * unit_px).clamp(0.75, 4.0),
+                    ..Stroke::default()
+                };
+                pixmap.stroke_path(
+                    &card_path,
+                    &paint_for(border_color),
+                    &border_stroke,
+                    xform,
+                    None,
+                );
+            }
+
+            if !content.is_empty() {
+                let font = crate::ui::font();
+                let (paragraphs, _) = layout_text_paragraphs(
+                    content,
+                    m.font_px,
+                    text_rect.width,
+                    m.line_height,
+                    style.paragraph_spacing,
+                );
+                let clip = Rectangle::new(
+                    Point::new(text_rect.x - ox, text_rect.y - oy),
+                    text_rect.size(),
+                );
+                for para in paragraphs {
+                    if para.text.is_empty() {
+                        continue;
+                    }
+                    draw_text_to_pixmap(
+                        pixmap,
+                        swash_cache,
+                        para.text,
+                        Point::new(text_rect.x - ox, text_rect.y + para.y_offset - oy),
+                        Some(text_rect.width),
+                        Some(clip),
+                        m.font_px,
+                        m.line_height,
+                        font,
+                        text_color,
+                    );
+                }
+            }
         }
     }
 }

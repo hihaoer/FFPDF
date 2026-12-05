@@ -276,7 +276,10 @@ pub(crate) struct SearchRequest {
     pub from: u32,
 }
 
-/// Normalized crop rectangle in baseline visual page space (top-left origin, `0.0..=1.0`).
+/// Normalized crop/expand rectangle in baseline visual page space (top-left origin).
+/// Values in `[0.0, 1.0]` crop inward; values outside `[0.0, 1.0]` (within
+/// `[MIN_COORD, MAX_COORD]`) expand the page canvas outward (e.g. `x1 = 1.4`
+/// widens the right margin by 40%).
 #[derive(Debug, Clone, Copy)]
 pub struct NormalizedCrop {
     pub x0: f32,
@@ -294,7 +297,10 @@ impl NormalizedCrop {
     };
 
     pub const MIN_SPAN: f32 = 0.02;
+    pub const MIN_COORD: f32 = -2.0;
+    pub const MAX_COORD: f32 = 3.0;
 
+    /// Constructs a crop rectangle clamped to `[0.0, 1.0]` (used by inward cropping).
     pub fn new(x0: f32, y0: f32, x1: f32, y1: f32) -> Self {
         let clamp = |v: f32| {
             if v.is_finite() {
@@ -308,8 +314,29 @@ impl NormalizedCrop {
         Self { x0, y0, x1, y1 }
     }
 
+    /// Constructs a crop or page-expansion rectangle clamped to `[MIN_COORD, MAX_COORD]`.
+    pub fn from_bounds(x0: f32, y0: f32, x1: f32, y1: f32) -> Self {
+        let clamp = |v: f32| {
+            if v.is_finite() {
+                v.clamp(Self::MIN_COORD, Self::MAX_COORD)
+            } else {
+                0.0
+            }
+        };
+        let (x0, x1) = (clamp(x0.min(x1)), clamp(x0.max(x1)));
+        let (y0, y1) = (clamp(y0.min(y1)), clamp(y0.max(y1)));
+        Self { x0, y0, x1, y1 }
+    }
+
     pub fn is_full(self) -> bool {
-        self.x0 <= 1e-4 && self.y0 <= 1e-4 && self.x1 >= 1.0 - 1e-4 && self.y1 >= 1.0 - 1e-4
+        self.x0.abs() <= 1e-4
+            && self.y0.abs() <= 1e-4
+            && (self.x1 - 1.0).abs() <= 1e-4
+            && (self.y1 - 1.0).abs() <= 1e-4
+    }
+
+    pub fn is_expanded(self) -> bool {
+        self.x0 < -1e-4 || self.y0 < -1e-4 || self.x1 > 1.0 + 1e-4 || self.y1 > 1.0 + 1e-4
     }
 
     pub fn is_valid(self) -> bool {
@@ -317,30 +344,30 @@ impl NormalizedCrop {
             && self.y0.is_finite()
             && self.x1.is_finite()
             && self.y1.is_finite()
-            && self.x0 >= 0.0
-            && self.y0 >= 0.0
-            && self.x1 <= 1.0
-            && self.y1 <= 1.0
+            && self.x0 >= Self::MIN_COORD
+            && self.y0 >= Self::MIN_COORD
+            && self.x1 <= Self::MAX_COORD
+            && self.y1 <= Self::MAX_COORD
             && (self.x1 - self.x0) >= Self::MIN_SPAN
             && (self.y1 - self.y0) >= Self::MIN_SPAN
     }
 
-    /// Maps a visual crop rectangle drawn on a page rotated by `clockwise_turns`
+    /// Maps a visual crop/expand rectangle drawn on a page rotated by `clockwise_turns`
     /// (0..4) back into the unrotated baseline visual page space.
     pub fn unrotate(self, clockwise_turns: u8) -> Self {
         match clockwise_turns % 4 {
             0 => self,
-            1 => Self::new(self.y0, 1.0 - self.x1, self.y1, 1.0 - self.x0),
-            2 => Self::new(1.0 - self.x1, 1.0 - self.y1, 1.0 - self.x0, 1.0 - self.y0),
-            _ => Self::new(1.0 - self.y1, self.x0, 1.0 - self.y0, self.x1),
+            1 => Self::from_bounds(self.y0, 1.0 - self.x1, self.y1, 1.0 - self.x0),
+            2 => Self::from_bounds(1.0 - self.x1, 1.0 - self.y1, 1.0 - self.x0, 1.0 - self.y0),
+            _ => Self::from_bounds(1.0 - self.y1, self.x0, 1.0 - self.y0, self.x1),
         }
     }
 
-    /// Composes a new baseline-oriented crop rectangle `inner` inside `self`.
+    /// Composes a new baseline-oriented crop/expand rectangle `inner` inside `self`.
     pub fn compose(self, inner: Self) -> Self {
         let w = self.x1 - self.x0;
         let h = self.y1 - self.y0;
-        Self::new(
+        Self::from_bounds(
             self.x0 + w * inner.x0,
             self.y0 + h * inner.y0,
             self.x0 + w * inner.x1,

@@ -341,6 +341,7 @@ impl App {
             animation: None,
             focus: None,
             selection: Vec::new(),
+            after_expand_note: None,
         });
     }
 }

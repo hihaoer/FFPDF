@@ -104,6 +104,9 @@ pub struct HiddenPreferences {
     pub font_rendering: FontRendering,
     pub wheel_behavior: WheelBehavior,
     pub accent: AccentStyle,
+    /// When `true`, the first margin note automatically widens every page in the document
+    /// instead of only the annotated page (default `false`: current page only).
+    pub margin_note_expand_all: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

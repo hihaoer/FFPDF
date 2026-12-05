@@ -461,6 +461,7 @@ impl App {
         if self.presenting()
             || self.tab.view_mode != ViewMode::Reader
             || self.tab.crop.is_some()
+            || self.tab.expand.is_some()
             || self.document().is_none()
         {
             return false;
@@ -641,6 +642,15 @@ impl App {
                     (body_rect.width - m.pad_x * 2.0).max(m.font_px * 2.0),
                     (body_rect.height - m.pad_y * 2.0).max(m.row_h),
                 )),
+                m.font_px,
+            ));
+        }
+        if let Some((_, text_rect, m)) =
+            crate::annotation::interaction::live_margin_note_edit_layout(edit, view)
+        {
+            return Some((
+                Point::new(insets.left + text_rect.x, insets.top + text_rect.y),
+                Some(text_rect.size()),
                 m.font_px,
             ));
         }

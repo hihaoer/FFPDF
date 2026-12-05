@@ -363,6 +363,14 @@ pub(super) fn read_tools_at(
             ))
             .push(tool(
                 app,
+                ToolbarControl::PageExpand,
+                Icon::PageExpand,
+                lang.pick("页面加宽", "Widen pages"),
+                (editable && has_target).then_some(Message::ExpandToggle),
+                app.tab.expand.is_some(),
+            ))
+            .push(tool(
+                app,
                 ToolbarControl::Delete,
                 Icon::Delete,
                 lang.pick("删除页面  Delete", "Delete pages  Delete"),

@@ -148,7 +148,7 @@ impl<'p> Session<'_, 'p> {
         &self,
         annotations: Option<&crate::annotation::rasterize::AnnotationExportSnapshot>,
     ) -> Result<Option<PdfDocument<'p>>, String> {
-        let Some(snapshot) = annotations.filter(|s| s.has_any_annotations()) else {
+        let Some(snapshot) = annotations.filter(|s| s.has_any_payload()) else {
             return Ok(None);
         };
         let bytes = self.document.save_to_bytes().map_err(|e| e.to_string())?;
@@ -330,24 +330,14 @@ impl<'p> Session<'_, 'p> {
         if sources.len() == page_count as usize && sources.iter().copied().eq(0..page_count) {
             let mut output = baseline;
             for (source, crop) in crops {
-                let mut page =
-                    output
-                        .pages_mut()
-                        .get(*source as PdfPageIndex)
-                        .map_err(|error| match crate::i18n::current() {
-                            crate::i18n::Language::Zh => {
-                                format!("无法裁切第 {} 页：{error}", source + 1)
-                            }
-                            crate::i18n::Language::En => {
-                                format!("Could not crop page {}: {error}", source + 1)
-                            }
-                        })?;
-                apply_crop(&mut page, *crop).map_err(|error| match crate::i18n::current() {
-                    crate::i18n::Language::Zh => format!("无法裁切第 {} 页：{error}", source + 1),
-                    crate::i18n::Language::En => {
-                        format!("Could not crop page {}: {error}", source + 1)
-                    }
-                })?;
+                apply_crop_to_page(&mut output, *source as PdfPageIndex, *crop).map_err(
+                    |error| match crate::i18n::current() {
+                        crate::i18n::Language::Zh => format!("无法裁切第 {} 页：{error}", source + 1),
+                        crate::i18n::Language::En => {
+                            format!("Could not crop page {}: {error}", source + 1)
+                        }
+                    },
+                )?;
             }
             for (source, turns) in rotations {
                 let mut page =
@@ -399,7 +389,19 @@ impl<'p> Session<'_, 'p> {
                 .iter()
                 .find(|(page, _)| *page == source)
                 .map(|(_, t)| *t);
-            if crop.is_some() || turns.is_some() {
+            if let Some(crop) = crop {
+                apply_crop_to_page(&mut output, slot as PdfPageIndex, crop).map_err(|error| {
+                    match crate::i18n::current() {
+                        crate::i18n::Language::Zh => {
+                            format!("无法裁切第 {} 页：{error}", slot + 1)
+                        }
+                        crate::i18n::Language::En => {
+                            format!("Could not crop page {}: {error}", slot + 1)
+                        }
+                    }
+                })?;
+            }
+            if let Some(turns) = turns {
                 let mut page = output
                     .pages_mut()
                     .get(slot as PdfPageIndex)
@@ -411,20 +413,8 @@ impl<'p> Session<'_, 'p> {
                             format!("Could not edit page {}: {error}", slot + 1)
                         }
                     })?;
-                if let Some(crop) = crop {
-                    apply_crop(&mut page, crop).map_err(|error| match crate::i18n::current() {
-                        crate::i18n::Language::Zh => {
-                            format!("无法裁切第 {} 页：{error}", slot + 1)
-                        }
-                        crate::i18n::Language::En => {
-                            format!("Could not crop page {}: {error}", slot + 1)
-                        }
-                    })?;
-                }
-                if let Some(turns) = turns {
-                    let original = page.rotation().unwrap_or(PdfPageRenderRotation::None);
-                    page.set_rotation(rotate(original, turns));
-                }
+                let original = page.rotation().unwrap_or(PdfPageRenderRotation::None);
+                page.set_rotation(rotate(original, turns));
             }
         }
 
@@ -586,25 +576,174 @@ impl<'p> Session<'_, 'p> {
     }
 }
 
-fn apply_crop(page: &mut PdfPage, crop: NormalizedCrop) -> Result<(), String> {
+fn apply_crop_to_page(
+    document: &mut PdfDocument<'_>,
+    page_idx: PdfPageIndex,
+    crop: NormalizedCrop,
+) -> Result<(), String> {
     if crop.is_full() {
         return Ok(());
     }
-    let width = page.width().value;
-    let height = page.height().value;
-    if width <= 0.0 || height <= 0.0 {
-        return Ok(());
+    let mask_rects = {
+        let mut page = document
+            .pages_mut()
+            .get(page_idx)
+            .map_err(|error| error.to_string())?;
+        let width = page.width().value;
+        let height = page.height().value;
+        if width <= 0.0 || height <= 0.0 {
+            return Ok(());
+        }
+        let old_media = page.boundaries().media().ok().map(|b| b.bounds);
+        let old_crop = page
+            .boundaries()
+            .crop()
+            .ok()
+            .map(|b| b.bounds)
+            .or(old_media);
+        let map = ViewMap::new(&page);
+        let pdf_rect = map.inverse_rect(
+            crop.x0 * width,
+            crop.y0 * height,
+            crop.x1 * width,
+            crop.y1 * height,
+        );
+        if let Some(media) = old_media
+            && (pdf_rect.left().value < media.left().value - 1e-3
+                || pdf_rect.bottom().value < media.bottom().value - 1e-3
+                || pdf_rect.right().value > media.right().value + 1e-3
+                || pdf_rect.top().value > media.top().value + 1e-3)
+        {
+            let union_media = PdfRect::new(
+                PdfPoints::new(media.bottom().value.min(pdf_rect.bottom().value)),
+                PdfPoints::new(media.left().value.min(pdf_rect.left().value)),
+                PdfPoints::new(media.top().value.max(pdf_rect.top().value)),
+                PdfPoints::new(media.right().value.max(pdf_rect.right().value)),
+            );
+            page.boundaries_mut()
+                .set_media(union_media)
+                .map_err(|error| error.to_string())?;
+        }
+        page.boundaries_mut()
+            .set_crop(pdf_rect)
+            .map_err(|error| error.to_string())?;
+
+        // When expanding beyond the previous CropBox on a PDF whose original MediaBox
+        // carried hidden bleed content outside the old CropBox, mask those exposed bleed
+        // strips white so the newly added margin is always clean paper.
+        match (old_media, old_crop) {
+            (Some(media), Some(oc)) if crop.is_expanded() => {
+                bleed_mask_strips(pdf_rect, oc, media)
+            }
+            _ => Vec::new(),
+        }
+    };
+
+    if !mask_rects.is_empty() {
+        let mut white_paths = Vec::with_capacity(mask_rects.len());
+        for rect in mask_rects {
+            let path = PdfPagePathObject::new_rect(
+                document,
+                rect,
+                None,
+                None,
+                Some(PdfColor::WHITE),
+            )
+            .map_err(|error| error.to_string())?;
+            white_paths.push(path);
+        }
+        let mut page = document
+            .pages_mut()
+            .get(page_idx)
+            .map_err(|error| error.to_string())?;
+        for path in white_paths {
+            page.objects_mut()
+                .add_path_object(path)
+                .map_err(|error| error.to_string())?;
+        }
+        page.regenerate_content()
+            .map_err(|error| error.to_string())?;
     }
-    let map = ViewMap::new(page);
-    let pdf_rect = map.inverse_rect(
-        crop.x0 * width,
-        crop.y0 * height,
-        crop.x1 * width,
-        crop.y1 * height,
-    );
-    page.boundaries_mut()
-        .set_crop(pdf_rect)
-        .map_err(|error| error.to_string())
+    Ok(())
+}
+
+/// Computes up to 4 axis-aligned strips covering `(new_rect \ old_crop) ∩ old_media`.
+fn bleed_mask_strips(new_rect: PdfRect, old_crop: PdfRect, old_media: PdfRect) -> Vec<PdfRect> {
+    let intersect = |a: PdfRect, b: PdfRect| -> Option<PdfRect> {
+        let l = a.left().value.max(b.left().value);
+        let r = a.right().value.min(b.right().value);
+        let bo = a.bottom().value.max(b.bottom().value);
+        let t = a.top().value.min(b.top().value);
+        (r - l > 0.25 && t - bo > 0.25).then(|| {
+            PdfRect::new(
+                PdfPoints::new(bo),
+                PdfPoints::new(l),
+                PdfPoints::new(t),
+                PdfPoints::new(r),
+            )
+        })
+    };
+    let mut out = Vec::new();
+    let Some(overlap) = intersect(new_rect, old_media) else {
+        return out;
+    };
+    // Left strip
+    if overlap.left().value < old_crop.left().value - 0.25
+        && let Some(r) = intersect(
+            overlap,
+            PdfRect::new(
+                overlap.bottom(),
+                overlap.left(),
+                overlap.top(),
+                old_crop.left(),
+            ),
+        )
+    {
+        out.push(r);
+    }
+    // Right strip
+    if overlap.right().value > old_crop.right().value + 0.25
+        && let Some(r) = intersect(
+            overlap,
+            PdfRect::new(
+                overlap.bottom(),
+                old_crop.right(),
+                overlap.top(),
+                overlap.right(),
+            ),
+        )
+    {
+        out.push(r);
+    }
+    // Bottom strip (between old_crop.left and old_crop.right)
+    if overlap.bottom().value < old_crop.bottom().value - 0.25
+        && let Some(r) = intersect(
+            overlap,
+            PdfRect::new(
+                overlap.bottom(),
+                old_crop.left(),
+                old_crop.bottom(),
+                old_crop.right(),
+            ),
+        )
+    {
+        out.push(r);
+    }
+    // Top strip (between old_crop.left and old_crop.right)
+    if overlap.top().value > old_crop.top().value + 0.25
+        && let Some(r) = intersect(
+            overlap,
+            PdfRect::new(
+                old_crop.top(),
+                old_crop.left(),
+                overlap.top(),
+                old_crop.right(),
+            ),
+        )
+    {
+        out.push(r);
+    }
+    out
 }
 
 fn rotate(original: PdfPageRenderRotation, quarter_turns: u8) -> PdfPageRenderRotation {

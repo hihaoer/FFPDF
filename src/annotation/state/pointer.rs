@@ -307,8 +307,55 @@ impl AnnotationState {
                 );
                 true
             }
+            Shape::MarginNote {
+                quads,
+                box_a,
+                box_b,
+                content,
+            } => {
+                self.begin_text_edit(
+                    source,
+                    box_a,
+                    TextKind::Area { end: box_b },
+                    TextEditTarget::MarginNote {
+                        quads,
+                        box_a,
+                        box_b,
+                    },
+                    Some(ann.id),
+                    content,
+                    ann.style,
+                    0,
+                    0.0,
+                );
+                true
+            }
             _ => false,
         }
+    }
+
+    /// Opens inline editing when double-clicking a [`Shape::MarginNote`] card even outside
+    /// annotation mode, so readers can immediately revise margin notes without toggling tools.
+    pub fn try_edit_margin_note_at(&mut self, hit: PageHit) -> bool {
+        if !self.visible {
+            return false;
+        }
+        let paper = hit.view.paper_frame();
+        let target = self.annotations.get(&hit.source).and_then(|list| {
+            list.iter().rev().find(|ann| {
+                matches!(ann.shape, Shape::MarginNote { .. })
+                    && super::super::hit_test::hit_annotation(
+                        ann,
+                        hit.point_vis,
+                        paper,
+                        paper.page_points,
+                    )
+            })
+        });
+        let Some(ann) = target.cloned() else {
+            return false;
+        };
+        self.open_existing_inline_edit(hit.source, ann, paper)
     }
 
     /// Returns the effective tool taking temporary `Ctrl`/`Cmd` Select lending
@@ -936,9 +983,13 @@ impl AnnotationState {
                     (screen_pos.x - start_screen.x, screen_pos.y - start_screen.y)
                 };
 
-                let (dst_source, dst_view) = match target {
-                    Some((ts, tview)) => (ts, tview),
-                    None => (*current_source, *current_view),
+                let (dst_source, dst_view) = if matches!(original.shape, Shape::MarginNote { .. }) {
+                    (*source, *drag_origin_view)
+                } else {
+                    match target {
+                        Some((ts, tview)) => (ts, tview),
+                        None => (*current_source, *current_view),
+                    }
                 };
                 let moved =
                     original.moved_across_views(*drag_origin_view, dst_view, screen_dx, screen_dy);
@@ -1328,7 +1379,6 @@ impl AnnotationState {
                 open_text_on_click,
                 ..
             } => {
-                let current_paper = current_view.paper_frame();
                 if !began {
                     if open_text_on_click
                         && self.open_existing_inline_edit(
@@ -1349,8 +1399,7 @@ impl AnnotationState {
                         .get_mut(&current_source)
                         .and_then(|list| list.iter_mut().find(|a| a.id == cid))
                         .map(|slot| {
-                            *slot = slot
-                                .clamped_visible_on_page(current_paper, current_paper.page_points);
+                            *slot = slot.clamped_visible_on_page(current_view);
                             slot.clone()
                         });
                     if let Some(cloned) = cloned {
@@ -1368,8 +1417,7 @@ impl AnnotationState {
                         .get_mut(&current_source)
                         .and_then(|list| list.iter_mut().find(|a| a.id == id))
                         .map(|slot| {
-                            *slot = slot
-                                .clamped_visible_on_page(current_paper, current_paper.page_points);
+                            *slot = slot.clamped_visible_on_page(current_view);
                             slot.clone()
                         });
                     if let Some(after) = after {

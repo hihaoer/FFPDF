@@ -30,6 +30,7 @@ impl App {
 
     pub(super) fn handle_rotate(&mut self, quarter_turns: i8) {
         self.tab.crop = None;
+        self.tab.expand = None;
         let targets = self.target_slots();
         if targets.is_empty() {
             return;
@@ -41,6 +42,7 @@ impl App {
 
     pub(super) fn handle_crop_toggle(&mut self) {
         self.close_more_menu();
+        self.tab.expand = None;
         if self.tab.crop.is_some() {
             self.tab.crop = None;
             return;
@@ -107,6 +109,73 @@ impl App {
         self.commit_edit(next);
     }
 
+    pub(super) fn handle_expand_toggle(&mut self) {
+        self.close_more_menu();
+        self.tab.crop = None;
+        if self.tab.expand.is_some() {
+            self.tab.expand = None;
+            return;
+        }
+        if self.document().is_none() || self.tab.opening.is_some() || self.document_busy() {
+            return;
+        }
+        let targets = self.target_slots();
+        if targets.is_empty() {
+            return;
+        }
+        if self.tab.annotation.mode_open {
+            if self.tab.annotation.commit_text_edit() {
+                self.record_annotation_undo();
+            }
+            let _ = self.tab.annotation.cancel_drag();
+            self.tab.annotation.mode_open = false;
+            self.gesture.annotation_space_held = false;
+            self.motion.set_annotation(false);
+        }
+        let page = targets[0];
+        if self.tab.view_mode != ViewMode::Reader {
+            self.set_view(ViewMode::Reader);
+            self.tab.viewer.go_to_page(page);
+        }
+        self.tab.expand = Some(ui::expand::ExpandSession::new(page, targets));
+    }
+
+    pub(super) fn handle_expand_reset(&mut self) {
+        let Some(session) = self.tab.expand.as_ref() else {
+            return;
+        };
+        let targets = session.target_slots(self.tab.viewer.page_count());
+        if targets.is_empty() {
+            return;
+        }
+        let mut next = self.tab.edits.current().clone();
+        next.reset_crop_slots(&targets);
+        self.tab.expand = None;
+        self.commit_edit(next);
+    }
+
+    pub(super) fn handle_expand_apply(&mut self) {
+        let Some(session) = self.tab.expand.take() else {
+            return;
+        };
+        let visual_crop = session.to_visual_crop();
+        if visual_crop.is_full() || !visual_crop.is_valid() {
+            return;
+        }
+        let targets = session.target_slots(self.tab.viewer.page_count());
+        if targets.is_empty() {
+            self.notify(
+                self.language
+                    .pick("页码范围无效，请输入有效页码", "Invalid page range"),
+                Tone::Error,
+            );
+            return;
+        }
+        let mut next = self.tab.edits.current().clone();
+        next.crop_slots(&targets, visual_crop);
+        self.commit_edit(next);
+    }
+
     pub(super) fn handle_insert_blank_page(&mut self) {
         let Some(doc) = self.document().cloned() else {
             return;
@@ -143,6 +212,7 @@ impl App {
             animation: None,
             focus: None,
             selection: Vec::new(),
+            after_expand_note: None,
         });
     }
 
@@ -687,6 +757,7 @@ impl App {
                 animation: None,
                 focus: None,
                 selection: Vec::new(),
+                after_expand_note: None,
             });
             self.toast = Some(Toast {
                 text: self
