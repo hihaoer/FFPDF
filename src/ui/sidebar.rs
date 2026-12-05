@@ -168,6 +168,8 @@ pub struct State {
     rows: Vec<usize>,
     active: Option<usize>,
     followed_page: Option<u32>,
+    pub selected_sources: HashSet<u32>,
+    pub selection_anchor: Option<u32>,
 }
 
 impl Default for State {
@@ -188,6 +190,8 @@ impl Default for State {
             rows: Vec::new(),
             active: None,
             followed_page: None,
+            selected_sources: HashSet::new(),
+            selection_anchor: None,
         }
     }
 }
@@ -207,6 +211,8 @@ fn has_children(doc: &DocInfo, index: usize) -> bool {
 impl State {
     pub fn set_document(&mut self, doc: &DocInfo) {
         self.wheel = None;
+        self.selected_sources.clear();
+        self.selection_anchor = None;
         self.update_document(doc);
         self.offset = 0.0;
     }
@@ -220,6 +226,57 @@ impl State {
         self.rows.clear();
         self.active = None;
         self.followed_page = None;
+        self.selected_sources.clear();
+        self.selection_anchor = None;
+    }
+
+    pub fn clear_page_selection(&mut self) {
+        self.selected_sources.clear();
+    }
+
+    pub fn retain_selected_sources(&mut self, order: &PageOrder) {
+        self.selected_sources
+            .retain(|source| order.slot_of(*source).is_some());
+        if self
+            .selection_anchor
+            .is_some_and(|source| order.slot_of(source).is_none())
+        {
+            self.selection_anchor = None;
+        }
+    }
+
+    pub fn select_page(
+        &mut self,
+        source: u32,
+        current_source: u32,
+        modifiers: keyboard::Modifiers,
+        order: &PageOrder,
+    ) {
+        if modifiers.shift() {
+            let anchor = self.selection_anchor.unwrap_or(current_source);
+            if let (Some(from), Some(to)) = (order.slot_of(anchor), order.slot_of(source)) {
+                if !modifiers.command() {
+                    self.selected_sources.clear();
+                }
+                for s in order.sources_in(from, to) {
+                    self.selected_sources.insert(s);
+                }
+                self.selection_anchor = Some(anchor);
+                return;
+            }
+        }
+        if modifiers.command() {
+            if self.selected_sources.is_empty() && current_source != source {
+                self.selected_sources.insert(current_source);
+            }
+            if !self.selected_sources.remove(&source) {
+                self.selected_sources.insert(source);
+            }
+            self.selection_anchor = Some(source);
+            return;
+        }
+        self.selected_sources.clear();
+        self.selection_anchor = Some(source);
     }
 
     pub fn update_document(&mut self, doc: &DocInfo) {
@@ -1221,8 +1278,11 @@ fn pages_view(app: &App, width: f32) -> Element<'_, Message> {
                     .focused()
                     .unwrap_or_else(|| app.current_source()),
             },
-            selected: (app.tab.view_mode == ViewMode::Organizer)
-                .then_some(&app.tab.organizer.selected),
+            selected: Some(if app.tab.view_mode == ViewMode::Organizer {
+                &app.tab.organizer.selected
+            } else {
+                &app.sidebar.selected_sources
+            }),
             palette: app.palette,
             animation: app.edit_animation.as_ref(),
         })
@@ -1384,6 +1444,7 @@ struct CanvasState {
     scroll_drag: Option<ScrollDrag>,
     drag_target: Option<u32>,
     hovered_source: Option<u32>,
+    hovered_gap: Option<(u32, f32)>,
     hovered_scrollbar: bool,
     previous_doc: Option<u64>,
     previous_view: Option<ViewMode>,
@@ -1503,11 +1564,40 @@ impl canvas::Program<Message> for Canvas<'_> {
                 }
             }
             iced::Event::Mouse(mouse::Event::ButtonPressed(button)) => {
+                let position = cursor.position_over(bounds)?;
+                let point = local(position, bounds);
+
+                if *button == mouse::Button::Right {
+                    if let Some(slot) =
+                        hit_slot(point, bounds.size(), self.state.offset, &self.layout)
+                        && hit_gap_slot(point, bounds.size(), self.state.offset, &self.layout)
+                            .is_none()
+                    {
+                        return Some(
+                            Action::publish(Message::SidebarPageContextMenu {
+                                source: self.order.source_at(slot),
+                                window_at: position,
+                            })
+                            .and_capture(),
+                        );
+                    }
+                    if let Some((gap_slot, _)) =
+                        hit_gap_slot(point, bounds.size(), self.state.offset, &self.layout)
+                    {
+                        return Some(
+                            Action::publish(Message::SidebarGapClicked {
+                                slot: gap_slot,
+                                window_at: position,
+                            })
+                            .and_capture(),
+                        );
+                    }
+                    return None;
+                }
+
                 if *button != mouse::Button::Left {
                     return None;
                 }
-                let position = cursor.position_over(bounds)?;
-                let point = local(position, bounds);
 
                 if let Some(scrollbar) =
                     scrollbar_rect(bounds.size(), self.state.offset, &self.layout)
@@ -1518,6 +1608,18 @@ impl canvas::Program<Message> for Canvas<'_> {
                         offset: self.state.offset,
                     });
                     return Some(Action::capture());
+                }
+
+                if let Some((gap_slot, _)) =
+                    hit_gap_slot(point, bounds.size(), self.state.offset, &self.layout)
+                {
+                    return Some(
+                        Action::publish(Message::SidebarGapClicked {
+                            slot: gap_slot,
+                            window_at: position,
+                        })
+                        .and_capture(),
+                    );
                 }
 
                 if let Some(slot) = hit_slot(point, bounds.size(), self.state.offset, &self.layout)
@@ -1585,20 +1687,28 @@ impl canvas::Program<Message> for Canvas<'_> {
                     scrollbar_rect(bounds.size(), self.state.offset, &self.layout)
                         .is_some_and(|bar| bar.contains(p))
                 });
-                let hovered_source = hovered_point
+                let hovered_gap = hovered_point
                     .filter(|_| !hovered_scrollbar)
+                    .and_then(|p| hit_gap_slot(p, bounds.size(), self.state.offset, &self.layout));
+                let hovered_source = hovered_point
+                    .filter(|_| !hovered_scrollbar && hovered_gap.is_none())
                     .and_then(|p| hit_slot(p, bounds.size(), self.state.offset, &self.layout))
                     .map(|slot| self.order.source_at(slot));
                 if hovered_source != state.hovered_source
+                    || hovered_gap != state.hovered_gap
                     || hovered_scrollbar != state.hovered_scrollbar
                 {
                     state.hovered_source = hovered_source;
+                    state.hovered_gap = hovered_gap;
                     state.hovered_scrollbar = hovered_scrollbar;
                     return Some(Action::request_redraw());
                 }
             }
             iced::Event::Mouse(mouse::Event::CursorLeft) => {
-                if state.hovered_source.take().is_some() || state.hovered_scrollbar {
+                if state.hovered_source.take().is_some()
+                    || state.hovered_gap.take().is_some()
+                    || state.hovered_scrollbar
+                {
                     state.hovered_scrollbar = false;
                     return Some(Action::request_redraw());
                 }
@@ -1639,6 +1749,12 @@ impl canvas::Program<Message> for Canvas<'_> {
                         iced::advanced::mouse::click::Click::new(position, *button, state.previous);
                     state.previous = Some(click);
 
+                    if state.modifiers.command() || state.modifiers.shift() {
+                        return Some(Action::publish(Message::SidebarPageSelect {
+                            source: pressed.source,
+                            modifiers: state.modifiers,
+                        }));
+                    }
                     return Some(Action::publish(Message::SidebarPageClicked {
                         source: pressed.source,
                     }));
@@ -1806,6 +1922,27 @@ impl canvas::Program<Message> for Canvas<'_> {
                     }
                 }
 
+                if selected {
+                    let badge_r = 8.0;
+                    let badge_c = Point::new(
+                        picture.x + picture.width - badge_r - 4.0,
+                        picture.y + badge_r + 4.0,
+                    );
+                    frame.fill(&canvas::Path::circle(badge_c, badge_r), self.palette.accent);
+                    frame.fill_text(canvas::Text {
+                        content: "✓".into(),
+                        position: Point::new(badge_c.x, badge_c.y - 5.5),
+                        max_width: 16.0,
+                        color: self.palette.on_accent,
+                        size: 10.0.into(),
+                        line_height: LineHeight::default(),
+                        font: crate::ui::strong(),
+                        align_x: Alignment::Center,
+                        align_y: iced::alignment::Vertical::Top,
+                        shaping: Shaping::Auto,
+                    });
+                }
+
                 frame.fill_text(canvas::Text {
                     content: (slot + 1).to_string(),
                     position: Point::new(center_x, picture.y + picture.height + PAGE_NUMBER_GAP),
@@ -1925,6 +2062,36 @@ impl canvas::Program<Message> for Canvas<'_> {
                 }
             }
 
+            if !dragging
+                && self.external_slot.is_none()
+                && let Some((_, boundary_y)) = state.hovered_gap
+            {
+                let y = boundary_y - self.state.offset;
+                if y >= -12.0 && y <= bounds.height + 12.0 {
+                    let line_w = (bounds.width - 36.0).max(24.0);
+                    let line = canvas::Path::rounded_rectangle(
+                        Point::new(18.0, y - 1.0),
+                        Size::new(line_w, 2.0),
+                        border::radius(1.0),
+                    );
+                    frame.fill(&line, self.palette.accent);
+                    let c = Point::new(bounds.width * 0.5, y);
+                    frame.fill(&canvas::Path::circle(c, 8.5), self.palette.accent);
+                    frame.fill_text(canvas::Text {
+                        content: "+".into(),
+                        position: Point::new(c.x, c.y - 6.5),
+                        max_width: 16.0,
+                        color: self.palette.on_accent,
+                        size: 12.0.into(),
+                        line_height: LineHeight::default(),
+                        font: crate::ui::strong(),
+                        align_x: Alignment::Center,
+                        align_y: iced::alignment::Vertical::Top,
+                        shaping: Shaping::Auto,
+                    });
+                }
+            }
+
             if let Some(scrollbar) = scrollbar_rect(bounds.size(), self.state.offset, &self.layout)
             {
                 let scrollbar_hovered = state.scroll_drag.is_some()
@@ -1973,17 +2140,18 @@ impl canvas::Program<Message> for Canvas<'_> {
             return mouse::Interaction::None;
         }
 
-        if cursor
-            .position_over(bounds)
-            .and_then(|position| {
-                hit_slot(
-                    local(position, bounds),
-                    bounds.size(),
-                    self.state.offset,
-                    &self.layout,
-                )
-            })
-            .is_some()
+        if state.hovered_gap.is_some()
+            || cursor
+                .position_over(bounds)
+                .and_then(|position| {
+                    hit_slot(
+                        local(position, bounds),
+                        bounds.size(),
+                        self.state.offset,
+                        &self.layout,
+                    )
+                })
+                .is_some()
         {
             mouse::Interaction::Pointer
         } else {
@@ -2024,6 +2192,46 @@ fn hit_slot(point: Point, size: Size, offset: f32, layout: &PageLayout) -> Optio
     }
 
     Some(layout.slot_at(point.y + offset))
+}
+
+/// Detects when the cursor rests in the inter-page gap before page 0, between two
+/// thumbnails, or in the blank space below the last thumbnail, returning
+/// `(insertion_slot, content_space_boundary_y)`.
+fn hit_gap_slot(point: Point, size: Size, offset: f32, layout: &PageLayout) -> Option<(u32, f32)> {
+    const GAP_HIT_HALF: f32 = 6.0;
+    if point.x < 0.0
+        || point.x > size.width - SCROLLBAR_WIDTH - 4.0
+        || point.y < 0.0
+        || point.y > size.height
+        || layout.tops.is_empty()
+    {
+        return None;
+    }
+    let y = point.y + offset;
+    let count = layout.tops.len() as u32;
+
+    // Before first page.
+    let top_boundary = LIST_TOP_PAD * 0.5;
+    if (y - top_boundary).abs() <= GAP_HIT_HALF {
+        return Some((0, top_boundary));
+    }
+
+    // Between adjacent pages.
+    for slot in 1..count {
+        let boundary = layout.slot_top(slot) - ROW_GAP * 0.5;
+        if (y - boundary).abs() <= GAP_HIT_HALF {
+            return Some((slot, boundary));
+        }
+    }
+
+    // Below the last page card (including any trailing empty area).
+    let last_slot = count - 1;
+    let last_card_bottom = layout.slot_top(last_slot) + layout.row_height(last_slot) - ROW_GAP;
+    if y >= last_card_bottom - 2.0 {
+        return Some((count, last_card_bottom + ROW_GAP * 0.5));
+    }
+
+    None
 }
 
 fn drop_slot(y: f32, layout: &PageLayout) -> u32 {

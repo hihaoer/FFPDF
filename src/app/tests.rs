@@ -5174,3 +5174,78 @@ fn manual_expand_and_word_style_auto_expand_margin_note_end_to_end() {
     );
     let _ = std::fs::remove_file(saved);
 }
+
+#[test]
+fn sidebar_multi_select_context_menu_gap_insert_and_export_page_refinement() {
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
+    let initial_pages = app.tab.viewer.page_count();
+    assert!(initial_pages >= 3, "fixture should have at least 3 pages");
+
+    // 1. Ctrl-select page 0 and page 2 in the sidebar -> target_slots reflects [0, 2].
+    let _ = app.update(Message::SidebarPageClicked { source: 0 });
+    let _ = app.update(Message::SidebarPageSelect {
+        source: 2,
+        modifiers: keyboard::Modifiers::COMMAND,
+    });
+    assert_eq!(app.target_slots(), vec![0, 2]);
+
+    // 2. Right-click page 2 -> preserves multi-selection and opens SidebarPage menu.
+    let _ = app.update(Message::SidebarPageContextMenu {
+        source: 2,
+        window_at: Point::new(80.0, 220.0),
+    });
+    assert!(matches!(
+        app.context_menu,
+        Some(ui::context_menu::ContextMenu::SidebarPage { ref slots, can_delete: true, .. })
+            if slots == &[0, 2]
+    ));
+
+    // 3. Export selected pages from sidebar menu -> opens Export dialog pre-filled with "1, 3".
+    let _ = app.update(Message::ContextMenuAction(
+        ui::context_menu::Action::ExportPages,
+    ));
+    let dlg = app.dialog.as_ref().expect("export dialog should open");
+    assert_eq!(dlg.scope, dialog::ExportScope::Selected);
+    assert_eq!(dlg.selected_pages, vec![0, 2]);
+    assert_eq!(dlg.range_input, "1, 3");
+
+    // 4. Refine selection inside Export dialog: toggle page 1 -> "1-3", then edit range box -> [1, 2].
+    let _ = app.update(Message::DialogToggleExportPage(1));
+    let dlg = app.dialog.as_ref().unwrap();
+    assert_eq!(dlg.selected_pages, vec![0, 1, 2]);
+    assert_eq!(dlg.range_input, "1-3");
+
+    let _ = app.update(Message::DialogPageRangeInput("2-3".into()));
+    let dlg = app.dialog.as_ref().unwrap();
+    assert_eq!(dlg.selected_pages, vec![1, 2]);
+
+    let _ = app.update(Message::DialogExportPagesPreset(
+        dialog::PageSelectionPreset::Odd,
+    ));
+    let dlg = app.dialog.as_ref().unwrap();
+    assert!(dlg.selected_pages.iter().all(|p| p % 2 == 0));
+    let _ = app.update(Message::DialogClose);
+    app.dialog = None;
+
+    // 5. Click gap between page 1 and page 2 -> opens lightweight 2-option PageInsert popover,
+    //    then insert blank page at slot 1.
+    let _ = app.update(Message::SidebarGapClicked {
+        slot: 1,
+        window_at: Point::new(90.0, 160.0),
+    });
+    assert!(matches!(
+        app.context_menu,
+        Some(ui::context_menu::ContextMenu::PageInsert { slot: 1, .. })
+    ));
+    let _ = app.update(Message::ContextMenuAction(
+        ui::context_menu::Action::InsertBlankAt(1),
+    ));
+    settle(&mut app, |a| !a.document_busy());
+    assert_eq!(app.tab.viewer.page_count(), initial_pages + 1);
+}

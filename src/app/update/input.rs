@@ -557,6 +557,43 @@ impl App {
                 }
                 Task::none()
             }
+            (ContextMenu::SidebarPage { slots, .. }, Action::ExportPages) => {
+                self.show_export_dialog_for(slots);
+                Task::none()
+            }
+            (
+                ContextMenu::SidebarPage { .. } | ContextMenu::PageInsert { .. },
+                Action::InsertBlankAt(slot),
+            ) => {
+                self.insert_blank_page_at(slot);
+                Task::none()
+            }
+            (
+                ContextMenu::SidebarPage { .. } | ContextMenu::PageInsert { .. },
+                Action::InsertFileAt(slot),
+            ) => self.handle_insert_file_at(slot),
+            (ContextMenu::SidebarPage { slots, .. }, Action::RotatePages(turns)) => {
+                if !slots.is_empty() {
+                    self.tab.crop = None;
+                    self.tab.expand = None;
+                    let mut next = self.tab.edits.current().clone();
+                    next.rotate_slots(&slots, turns.rem_euclid(4) as u8);
+                    self.commit_edit(next);
+                }
+                Task::none()
+            }
+            (ContextMenu::SidebarPage { slots, .. }, Action::ExpandPages) => {
+                self.open_expand_for_slots(slots);
+                Task::none()
+            }
+            (ContextMenu::SidebarPage { slots, can_delete, .. }, Action::DeletePages) => {
+                if can_delete && !slots.is_empty() {
+                    let mut next = self.tab.edits.current().clone();
+                    next.delete_slots(&slots);
+                    self.commit_edit(next);
+                }
+                Task::none()
+            }
             _ => Task::none(),
         }
     }
@@ -830,7 +867,9 @@ impl App {
 
         match self.tab.view_mode {
             ViewMode::Reader => {
-                if self.tab.hand_tool && !self.tab.annotation.mode_open {
+                if !self.sidebar.selected_sources.is_empty() {
+                    self.sidebar.clear_page_selection();
+                } else if self.tab.hand_tool && !self.tab.annotation.mode_open {
                     self.tab.hand_tool = false;
                 } else {
                     self.tab.viewer.clear_selection();

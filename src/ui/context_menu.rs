@@ -39,6 +39,16 @@ pub enum ContextMenu {
         source: PageSourceId,
         id: AnnotationId,
     },
+    SidebarPage {
+        window_at: Point,
+        anchor_slot: u32,
+        slots: Vec<u32>,
+        can_delete: bool,
+    },
+    PageInsert {
+        window_at: Point,
+        slot: u32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +64,12 @@ pub enum Action {
     SearchWeb,
     ReorderAnnotation(LayerAction),
     DeleteAnnotation,
+    ExportPages,
+    InsertBlankAt(u32),
+    InsertFileAt(u32),
+    RotatePages(i8),
+    ExpandPages,
+    DeletePages,
     Close,
 }
 
@@ -287,6 +303,115 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                 .style(move |_| theme::popover(palette))
                 .into();
             (*window_at, WIDTH + 12.0, 178.0, card)
+        }
+        ContextMenu::SidebarPage {
+            window_at,
+            anchor_slot,
+            slots,
+            can_delete,
+        } => {
+            const WIDTH: f32 = 224.0;
+            let rule = || {
+                container(space().height(1))
+                    .width(Fill)
+                    .style(move |_| theme::rule(palette))
+            };
+            let count = slots.len();
+            let export_label = if count > 1 {
+                match lang {
+                    crate::i18n::Language::Zh => format!("导出所选 {count} 页…"),
+                    crate::i18n::Language::En => format!("Export {count} Selected Pages…"),
+                }
+            } else {
+                lang.pick("导出此页…", "Export Page…").to_string()
+            };
+            let delete_label = if count > 1 {
+                match lang {
+                    crate::i18n::Language::Zh => format!("删除所选 {count} 页"),
+                    crate::i18n::Language::En => format!("Delete {count} Pages"),
+                }
+            } else {
+                lang.pick("删除此页", "Delete Page").to_string()
+            };
+            let items = column![
+                row_action_owned(export_label, "", Some(Action::ExportPages), palette),
+                rule(),
+                row_action(
+                    lang.pick("在上方插入空白页", "Insert Blank Page Above"),
+                    "",
+                    Some(Action::InsertBlankAt(*anchor_slot)),
+                    palette,
+                ),
+                row_action(
+                    lang.pick("在下方插入空白页", "Insert Blank Page Below"),
+                    "",
+                    Some(Action::InsertBlankAt(anchor_slot.saturating_add(1))),
+                    palette,
+                ),
+                row_action(
+                    lang.pick("从文件插入（PDF / 图片）…", "Insert from File (PDF / Image)…"),
+                    "",
+                    Some(Action::InsertFileAt(anchor_slot.saturating_add(1))),
+                    palette,
+                ),
+                rule(),
+                row_action(
+                    lang.pick("向左旋转", "Rotate Left"),
+                    "",
+                    Some(Action::RotatePages(-1)),
+                    palette,
+                ),
+                row_action(
+                    lang.pick("向右旋转", "Rotate Right"),
+                    "",
+                    Some(Action::RotatePages(1)),
+                    palette,
+                ),
+                row_action(
+                    lang.pick("页面加宽…", "Widen Pages…"),
+                    "",
+                    Some(Action::ExpandPages),
+                    palette,
+                ),
+                rule(),
+                row_action_owned(
+                    delete_label,
+                    "Del",
+                    can_delete.then_some(Action::DeletePages),
+                    palette,
+                ),
+            ]
+            .spacing(2)
+            .width(WIDTH);
+            let card = container(items)
+                .padding(6)
+                .style(move |_| theme::popover(palette))
+                .into();
+            (*window_at, WIDTH + 12.0, 296.0, card)
+        }
+        ContextMenu::PageInsert { window_at, slot } => {
+            const WIDTH: f32 = 220.0;
+            let items = column![
+                row_action(
+                    lang.pick("插入空白页", "Insert Blank Page"),
+                    "",
+                    Some(Action::InsertBlankAt(*slot)),
+                    palette,
+                ),
+                row_action(
+                    lang.pick("从文件插入（PDF 或图片）…", "Insert from File (PDF or Image)…"),
+                    "",
+                    Some(Action::InsertFileAt(*slot)),
+                    palette,
+                ),
+            ]
+            .spacing(2)
+            .width(WIDTH);
+            let card = container(items)
+                .padding(6)
+                .style(move |_| theme::popover(palette))
+                .into();
+            (*window_at, WIDTH + 12.0, 76.0, card)
         }
     };
 

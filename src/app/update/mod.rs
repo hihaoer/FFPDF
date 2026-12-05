@@ -247,7 +247,64 @@ impl App {
                 Task::none()
             }
             Message::SidebarPageClicked { source } => {
+                self.sidebar.clear_page_selection();
+                self.sidebar.selection_anchor = Some(source);
                 self.jump(navigation::Destination::Source(source));
+                Task::none()
+            }
+            Message::SidebarPageSelect { source, modifiers } => {
+                let current = self.current_source();
+                self.sidebar
+                    .select_page(source, current, modifiers, &self.tab.order);
+                Task::none()
+            }
+            Message::SidebarPageContextMenu { source, window_at } => {
+                if !self.document_busy() && self.document().is_some() {
+                    let Some(anchor_slot) = self.edit_slot(source) else {
+                        return Task::none();
+                    };
+                    if !self.sidebar.selected_sources.contains(&source) {
+                        self.sidebar.selected_sources.clear();
+                        self.sidebar.selected_sources.insert(source);
+                        self.sidebar.selection_anchor = Some(source);
+                    }
+                    let mut slots: Vec<u32> = self
+                        .sidebar
+                        .selected_sources
+                        .iter()
+                        .filter_map(|s| self.edit_slot(*s))
+                        .collect();
+                    slots.sort_unstable();
+                    if slots.is_empty() {
+                        slots.push(anchor_slot);
+                    }
+                    let page_count = self.tab.viewer.page_count() as usize;
+                    let can_delete = !slots.is_empty() && slots.len() < page_count;
+                    self.context_menu = Some(ui::context_menu::ContextMenu::SidebarPage {
+                        window_at,
+                        anchor_slot,
+                        slots,
+                        can_delete,
+                    });
+                }
+                Task::none()
+            }
+            Message::SidebarGapClicked { slot, window_at } => {
+                if !self.document_busy() && self.document().is_some() {
+                    self.context_menu = Some(ui::context_menu::ContextMenu::PageInsert {
+                        window_at,
+                        slot: slot.min(self.tab.viewer.page_count()),
+                    });
+                }
+                Task::none()
+            }
+            Message::InsertFileTo {
+                doc,
+                serial,
+                slot,
+                path,
+            } => {
+                self.handle_insert_file_to(doc, serial, slot, path);
                 Task::none()
             }
             Message::SidebarPageDrag {
@@ -493,6 +550,18 @@ impl App {
             }
             Message::DialogScope(scope) => {
                 self.dialog_scope(scope);
+                Task::none()
+            }
+            Message::DialogPageRangeInput(raw) => {
+                self.dialog_page_range_input(raw);
+                Task::none()
+            }
+            Message::DialogToggleExportPage(page) => {
+                self.dialog_toggle_export_page(page);
+                Task::none()
+            }
+            Message::DialogExportPagesPreset(preset) => {
+                self.dialog_export_pages_preset(preset);
                 Task::none()
             }
             Message::DialogScale(scale) => {

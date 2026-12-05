@@ -246,6 +246,24 @@ pub enum Message {
     SidebarPageClicked {
         source: u32,
     },
+    SidebarPageSelect {
+        source: u32,
+        modifiers: keyboard::Modifiers,
+    },
+    SidebarPageContextMenu {
+        source: u32,
+        window_at: Point,
+    },
+    SidebarGapClicked {
+        slot: u32,
+        window_at: Point,
+    },
+    InsertFileTo {
+        doc: u64,
+        serial: u64,
+        slot: u32,
+        path: Option<PathBuf>,
+    },
     SidebarPageDrag {
         source: u32,
         slot: u32,
@@ -326,6 +344,9 @@ pub enum Message {
     DialogConfirm,
     DialogFormat(dialog::ExportFormat),
     DialogScope(dialog::ExportScope),
+    DialogPageRangeInput(String),
+    DialogToggleExportPage(u32),
+    DialogExportPagesPreset(dialog::PageSelectionPreset),
     DialogScale(f32),
     DialogImagePdf(bool),
     DialogDpi(f32),

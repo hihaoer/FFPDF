@@ -1,7 +1,7 @@
 //! Shared export/compression panel and its options.
 use iced::widget::{
     Button, Column, button, column, container, mouse_area, opaque, row, scrollable, space, stack,
-    text,
+    text, text_input,
 };
 use iced::{Center, Color, Element, Fill, Length, Padding};
 
@@ -35,6 +35,14 @@ pub enum ExportScope {
     Selected,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageSelectionPreset {
+    All,
+    Invert,
+    Odd,
+    Even,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum Operation {
     Markdown,
@@ -48,6 +56,7 @@ pub struct State {
     pub format: ExportFormat,
     pub scope: ExportScope,
     pub selected_pages: Vec<u32>,
+    pub range_input: String,
     pub scale: f32,
     pub image_pdf: bool,
     pub dpi: f32,
@@ -64,6 +73,7 @@ impl State {
             format: ExportFormat::Markdown,
             scope: ExportScope::All,
             selected_pages: Vec::new(),
+            range_input: String::new(),
             scale: 1.0,
             image_pdf: false,
             dpi: 144.0,
@@ -863,7 +873,7 @@ fn view_export_or_compress<'a>(
                     choice(
                         lang.pick("选定页面", "Selected pages"),
                         state.scope == ExportScope::Selected,
-                        enabled && !state.selected_pages.is_empty(),
+                        enabled,
                         Message::DialogScope(ExportScope::Selected),
                         p,
                     ),
@@ -871,6 +881,9 @@ fn view_export_or_compress<'a>(
                 p,
             ),
         ));
+        if state.scope == ExportScope::Selected {
+            content = content.push(export_page_picker(app, state, enabled));
+        }
         if state.format == ExportFormat::Markdown {
             content = content.push(note(
                 lang.pick(
@@ -1196,6 +1209,107 @@ fn view_export_or_compress<'a>(
         .spacing(8)
         .align_y(Center),
     )
+}
+
+fn export_page_picker<'a>(app: &'a App, state: &'a State, enabled: bool) -> Element<'a, Message> {
+    const MAX_GRID_PAGES: u32 = 200;
+    const COLS: usize = 8;
+
+    let p = app.palette;
+    let lang = app.language;
+    let page_count = app.tab.viewer.page_count();
+    let placeholder = match lang {
+        Language::Zh => format!("页码范围，如 1-3, 5（共 {page_count} 页）"),
+        Language::En => format!("Page range, e.g. 1-3, 5 ({page_count} pages)"),
+    };
+
+    let preset_btn = |label: &'static str, preset: PageSelectionPreset| {
+        button(text(label).size(11).color(p.text))
+            .padding([4, 8])
+            .on_press_maybe(enabled.then_some(Message::DialogExportPagesPreset(preset)))
+            .style(move |_, status| theme::ghost_button(p, status, false))
+    };
+
+    let input = text_input(&placeholder, &state.range_input)
+        .on_input_maybe(enabled.then_some(Message::DialogPageRangeInput))
+        .size(12)
+        .padding([6, 10])
+        .width(Fill)
+        .style(move |_, status| theme::input(p, status));
+
+    let presets = row![
+        preset_btn(lang.pick("全选", "All"), PageSelectionPreset::All),
+        preset_btn(lang.pick("反选", "Invert"), PageSelectionPreset::Invert),
+        preset_btn(lang.pick("奇数页", "Odd"), PageSelectionPreset::Odd),
+        preset_btn(lang.pick("偶数页", "Even"), PageSelectionPreset::Even),
+    ]
+    .spacing(4)
+    .align_y(Center);
+
+    let mut panel = column![input, presets].spacing(8).width(Fill);
+
+    let shown = page_count.min(MAX_GRID_PAGES);
+    if shown > 0 {
+        let mut grid = column![].spacing(4).width(Fill);
+        let mut idx = 0u32;
+        while idx < shown {
+            let mut r = row![].spacing(4).width(Fill);
+            for col in 0..COLS {
+                let page = idx + col as u32;
+                if page < shown {
+                    let selected = state.selected_pages.binary_search(&page).is_ok();
+                    let label = (page + 1).to_string();
+                    let cell = button(
+                        text(label)
+                            .size(11)
+                            .color(if selected { p.on_accent } else { p.text })
+                            .width(Fill)
+                            .align_x(Center),
+                    )
+                    .padding([4, 2])
+                    .width(Fill)
+                    .on_press_maybe(enabled.then_some(Message::DialogToggleExportPage(page)))
+                    .style(move |_, status| theme::ghost_button(p, status, selected));
+                    r = r.push(cell);
+                } else {
+                    r = r.push(space().width(Fill));
+                }
+            }
+            grid = grid.push(r);
+            idx += COLS as u32;
+        }
+        let grid_scroll = scrollable(container(grid).padding(Padding {
+            right: 8.0,
+            ..Padding::ZERO
+        }))
+        .height(Length::Fixed(if shown <= 16 { 64.0 } else { 104.0 }))
+        .width(Fill)
+        .style(move |_, status| theme::scroller(p, status));
+        panel = panel.push(grid_scroll);
+        if page_count > MAX_GRID_PAGES {
+            panel = panel.push(note(
+                lang.pick(
+                    "文档超过 200 页，可使用上方页码范围输入框直接指定任意页码。",
+                    "Over 200 pages; use the range box above to pick any page.",
+                ),
+                p,
+            ));
+        }
+    }
+
+    container(panel)
+        .padding(10)
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: Some(p.raised.into()),
+            border: iced::Border {
+                color: p.border,
+                width: 1.0,
+                radius: p.radii().card.into(),
+            },
+            ..Default::default()
+        })
+        .into()
 }
 
 fn format_card<'a>(
@@ -1858,12 +1972,16 @@ mod tests {
         }
         app.dialog = None;
 
-        // 3. Organizer mode with empty selection: Selected scope stays unavailable.
+        // 3. Organizer mode with empty selection: users can still switch to Selected
+        //    to pick pages inside the dialog via the range input / page grid.
         app.tab.organizer.clear_selection();
         let _ = app.update(Message::Export);
         assert!(app.dialog.as_ref().unwrap().selected_pages.is_empty());
-        let _ = app.update(Message::DialogScope(ExportScope::Selected));
         assert_eq!(app.dialog.as_ref().unwrap().scope, ExportScope::All);
+        let _ = app.update(Message::DialogScope(ExportScope::Selected));
+        assert_eq!(app.dialog.as_ref().unwrap().scope, ExportScope::Selected);
+        let _ = app.update(Message::DialogToggleExportPage(0));
+        assert_eq!(app.dialog.as_ref().unwrap().selected_pages, vec![0]);
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings {
                 default_font: super::super::font(),
@@ -1872,7 +1990,7 @@ mod tests {
             size,
             super::super::view_at(&app, size),
         );
-        assert!(ui.find("导出全部页").is_ok());
+        assert!(ui.find("选定 1 页").is_ok());
     }
 
     #[test]

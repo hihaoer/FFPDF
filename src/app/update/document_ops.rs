@@ -123,6 +123,18 @@ impl App {
         if targets.is_empty() {
             return;
         }
+        self.open_expand_for_slots(targets);
+    }
+
+    pub(super) fn open_expand_for_slots(&mut self, targets: Vec<u32>) {
+        if targets.is_empty()
+            || self.document().is_none()
+            || self.tab.opening.is_some()
+            || self.document_busy()
+        {
+            return;
+        }
+        self.tab.crop = None;
         if self.tab.annotation.mode_open {
             if self.tab.annotation.commit_text_edit() {
                 self.record_annotation_undo();
@@ -177,6 +189,12 @@ impl App {
     }
 
     pub(super) fn handle_insert_blank_page(&mut self) {
+        let active_page = self.current_page();
+        let slot = (active_page + 1).min(self.tab.order.as_sources().len() as u32);
+        self.insert_blank_page_at(slot);
+    }
+
+    pub(super) fn insert_blank_page_at(&mut self, slot: u32) {
         let Some(doc) = self.document().cloned() else {
             return;
         };
@@ -186,11 +204,16 @@ impl App {
         if self.tab.annotation.commit_text_edit() {
             self.record_annotation_undo();
         }
-        let active_page = self.current_page();
-        let slot = (active_page + 1).min(self.tab.order.as_sources().len() as u32);
+        let page_count = self.tab.order.as_sources().len() as u32;
+        let slot = slot.min(page_count);
+        let ref_slot = if slot > 0 {
+            (slot - 1) as usize
+        } else {
+            0
+        };
         let (width_pt, height_pt) = doc
             .pages
-            .get(self.tab.order.source_at(active_page) as usize)
+            .get(ref_slot)
             .map(|p| (p.width, p.height))
             .unwrap_or((595.0, 842.0));
         let request = self.tab.engine.insert_blank_page(
@@ -213,6 +236,104 @@ impl App {
             focus: None,
             selection: Vec::new(),
             after_expand_note: None,
+        });
+    }
+
+    pub(super) fn handle_insert_file_at(&mut self, slot: u32) -> Task<Message> {
+        let Some(doc) = self.document().cloned() else {
+            return Task::none();
+        };
+        if self.tab.opening.is_some() || self.document_busy() {
+            return Task::none();
+        }
+        let directory = doc.path.parent().map(PathBuf::from);
+        let serial = self.jobs.next_dialog_serial();
+        let lang = self.language;
+        let doc_id = doc.id;
+        Task::perform(
+            async move {
+                let mut picker = rfd::AsyncFileDialog::new()
+                    .set_title(lang.pick("选择要插入的 PDF 或图片", "Choose PDF or Image to Insert"))
+                    .add_filter(
+                        lang.pick("支持的文档", "Supported documents"),
+                        &[&["pdf"][..], crate::formats::IMAGES].concat(),
+                    )
+                    .add_filter(lang.pick("PDF 文档", "PDF Document"), &["pdf"])
+                    .add_filter(lang.pick("图片", "Images"), crate::formats::IMAGES);
+                if let Some(dir) = directory {
+                    picker = picker.set_directory(dir);
+                }
+                picker.pick_file().await.map(|f| f.path().to_path_buf())
+            },
+            move |path| Message::InsertFileTo {
+                doc: doc_id,
+                serial,
+                slot,
+                path,
+            },
+        )
+    }
+
+    pub(super) fn handle_insert_file_to(
+        &mut self,
+        doc: u64,
+        serial: u64,
+        slot: u32,
+        path: Option<PathBuf>,
+    ) {
+        let Some(path) = path else {
+            return;
+        };
+        if self.document().is_none_or(|current| current.id != doc)
+            || self.jobs.dialog_serial != serial
+            || self.document_busy()
+            || self.tab.opening.is_some()
+        {
+            return;
+        }
+        if !file_drop::supported(&path) {
+            self.notify(
+                self.language.pick(
+                    "支持插入 PDF、PNG、JPG、WebP、BMP、GIF 和 TIFF 文件",
+                    "Supported insert formats: PDF, PNG, JPG, WebP, BMP, GIF, and TIFF",
+                ),
+                Tone::Error,
+            );
+            return;
+        }
+        if self.tab.annotation.commit_text_edit() {
+            self.record_annotation_undo();
+        }
+        let slot = slot.min(self.tab.order.as_sources().len() as u32);
+        let request = self.tab.engine.import_pages(engine::ImportRequest {
+            edit: engine::EditRequest {
+                doc,
+                sources: self.tab.edits.current().order.as_sources().to_vec(),
+                rotations: self.tab.edits.current().rotations().collect(),
+                crops: self.tab.edits.current().crops().collect(),
+            },
+            source: engine::ImportSource::File(path),
+            slot,
+        });
+        self.jobs.pending_edit = Some(PendingEdit {
+            request,
+            doc,
+            imported: true,
+            previous: self.tab.edits.clone(),
+            animation: None,
+            focus: None,
+            selection: Vec::new(),
+            after_expand_note: None,
+        });
+        self.toast = Some(Toast {
+            text: self
+                .language
+                .pick("正在插入页面…", "Inserting pages…")
+                .into(),
+            tone: Tone::Info,
+            expires: None,
+            progress: None,
+            action: None,
         });
     }
 

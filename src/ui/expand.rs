@@ -154,7 +154,6 @@ pub fn parse_page_range(raw: &str, page_count: u32) -> Vec<u32> {
 
 /// Formats sorted 0-based page slots back into a compact 1-based range string
 /// (e.g. `[0, 1, 2, 4, 6, 7]` -> `"1-3, 5, 7-8"`).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn format_page_range(slots: &[u32]) -> String {
     if slots.is_empty() {
         return String::new();

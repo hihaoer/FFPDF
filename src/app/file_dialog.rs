@@ -38,6 +38,7 @@ impl App {
             state.scale = prefs.scale_for(state.format);
             state.quality = prefs.jpg_quality;
             state.selected_pages = self.target_slots();
+            state.range_input = crate::ui::expand::format_page_range(&state.selected_pages);
         }
         state.original_bytes = self
             .document()
@@ -47,6 +48,23 @@ impl App {
         self.dialog_motion = Tween::new(0.0);
         self.dialog_motion
             .retarget(1.0, crate::motion::duration::DIALOG_OPEN);
+    }
+
+    /// Opens the Export dialog pre-seeded with `slots` and switched directly to
+    /// `ExportScope::Selected` so the user can refine pages before exporting.
+    pub(super) fn show_export_dialog_for(&mut self, mut slots: Vec<u32>) {
+        self.show_dialog(dialog::Kind::Export);
+        let page_count = self.tab.viewer.page_count();
+        slots.retain(|&s| s < page_count);
+        slots.sort_unstable();
+        slots.dedup();
+        if let Some(dialog) = &mut self.dialog
+            && dialog.kind == dialog::Kind::Export
+        {
+            dialog.selected_pages = slots;
+            dialog.range_input = crate::ui::expand::format_page_range(&dialog.selected_pages);
+            dialog.scope = dialog::ExportScope::Selected;
+        }
     }
 
     fn estimate_dialog(&mut self) {
@@ -127,9 +145,65 @@ impl App {
     pub(super) fn dialog_scope(&mut self, scope: dialog::ExportScope) {
         if let Some(dialog) = &mut self.dialog
             && dialog.kind == dialog::Kind::Export
-            && (scope == dialog::ExportScope::All || !dialog.selected_pages.is_empty())
         {
             dialog.scope = scope;
+            if scope == dialog::ExportScope::Selected && dialog.range_input.is_empty() {
+                dialog.range_input =
+                    crate::ui::expand::format_page_range(&dialog.selected_pages);
+            }
+        }
+    }
+
+    pub(super) fn dialog_page_range_input(&mut self, raw: String) {
+        let page_count = self.tab.viewer.page_count();
+        if let Some(dialog) = &mut self.dialog
+            && dialog.kind == dialog::Kind::Export
+        {
+            dialog.selected_pages = crate::ui::expand::parse_page_range(&raw, page_count);
+            dialog.range_input = raw;
+            dialog.scope = dialog::ExportScope::Selected;
+        }
+    }
+
+    pub(super) fn dialog_toggle_export_page(&mut self, page: u32) {
+        let page_count = self.tab.viewer.page_count();
+        if page >= page_count {
+            return;
+        }
+        if let Some(dialog) = &mut self.dialog
+            && dialog.kind == dialog::Kind::Export
+        {
+            match dialog.selected_pages.binary_search(&page) {
+                Ok(idx) => {
+                    dialog.selected_pages.remove(idx);
+                }
+                Err(idx) => {
+                    dialog.selected_pages.insert(idx, page);
+                }
+            }
+            dialog.range_input = crate::ui::expand::format_page_range(&dialog.selected_pages);
+            dialog.scope = dialog::ExportScope::Selected;
+        }
+    }
+
+    pub(super) fn dialog_export_pages_preset(&mut self, preset: dialog::PageSelectionPreset) {
+        let page_count = self.tab.viewer.page_count();
+        if let Some(dialog) = &mut self.dialog
+            && dialog.kind == dialog::Kind::Export
+        {
+            let next: Vec<u32> = match preset {
+                dialog::PageSelectionPreset::All => (0..page_count).collect(),
+                dialog::PageSelectionPreset::Invert => (0..page_count)
+                    .filter(|p| dialog.selected_pages.binary_search(p).is_err())
+                    .collect(),
+                dialog::PageSelectionPreset::Odd => (0..page_count).filter(|p| p % 2 == 0).collect(),
+                dialog::PageSelectionPreset::Even => {
+                    (0..page_count).filter(|p| p % 2 == 1).collect()
+                }
+            };
+            dialog.selected_pages = next;
+            dialog.range_input = crate::ui::expand::format_page_range(&dialog.selected_pages);
+            dialog.scope = dialog::ExportScope::Selected;
         }
     }
 

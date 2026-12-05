@@ -567,6 +567,7 @@ impl App {
         self.tab.viewer_order = self.tab.edits.current().order.clone();
         self.sidebar
             .clamp_pages(&self.tab.order, &self.tab.viewer_order);
+        self.sidebar.retain_selected_sources(&self.tab.order);
         self.tab
             .organizer
             .set_document(self.tab.viewer.page_count());
@@ -658,6 +659,7 @@ impl App {
         self.sync_active_tab_slot();
         self.sync_instance_documents();
         self.sidebar.update_document(&info);
+        self.sidebar.clear_page_selection();
         let saved_sources = self.tab.viewer_order.as_sources().to_vec();
         self.tab.annotation.remap_after_save(
             &saved_sources,
@@ -683,6 +685,7 @@ impl App {
         self.tab.outline_dirty = false;
         self.sidebar
             .clamp_pages(&self.tab.order, &self.tab.viewer_order);
+        self.sidebar.retain_selected_sources(&self.tab.order);
         if self.tab.view_mode == ViewMode::Organizer {
             self.tab.organizer.selected.clear();
             self.tab.organizer.selected.extend(selected.iter().copied());

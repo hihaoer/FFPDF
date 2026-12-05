@@ -508,6 +508,18 @@ impl App {
         let count = self.tab.viewer.page_count();
         match self.tab.view_mode {
             ViewMode::Reader => {
+                if !self.sidebar.selected_sources.is_empty() {
+                    let mut slots: Vec<_> = self
+                        .sidebar
+                        .selected_sources
+                        .iter()
+                        .filter_map(|source| self.edit_slot(*source))
+                        .collect();
+                    slots.sort_unstable();
+                    if !slots.is_empty() {
+                        return slots;
+                    }
+                }
                 if count > 0 {
                     vec![self.current_page()]
                 } else {
