@@ -22,6 +22,8 @@ pub enum ToolId {
     Ellipse,
     Line,
     Arrow,
+    Polygon,
+    Curve,
     Text,
     Bubble,
 }
@@ -249,6 +251,42 @@ pub const TOOL_REGISTRY: &[ToolDescriptor] = &[
             ..ToolCapabilities::NONE
         },
         default_style: AnnotationStyle::default_arrow,
+    },
+    ToolDescriptor {
+        id: ToolId::Polygon,
+        group: ToolGroup::Shape,
+        icon: Icon::Polygon,
+        label_zh: "线段多边形（近起点磁吸闭合）",
+        label_en: "Polygon (snap to start to close)",
+        shortcut: Some('p'),
+        status: ToolStatus::Ready,
+        capabilities: ToolCapabilities {
+            color: true,
+            stroke_width: Some((1.0, 12.0)),
+            stroke_pattern: true,
+            opacity: true,
+            fill: true,
+            ..ToolCapabilities::NONE
+        },
+        default_style: AnnotationStyle::default_shape,
+    },
+    ToolDescriptor {
+        id: ToolId::Curve,
+        group: ToolGroup::Shape,
+        icon: Icon::Curve,
+        label_zh: "曲线（近起点磁吸闭合）",
+        label_en: "Curve (snap to start to close)",
+        shortcut: Some('u'),
+        status: ToolStatus::Ready,
+        capabilities: ToolCapabilities {
+            color: true,
+            stroke_width: Some((1.0, 12.0)),
+            stroke_pattern: true,
+            opacity: true,
+            fill: true,
+            ..ToolCapabilities::NONE
+        },
+        default_style: AnnotationStyle::default_shape,
     },
     ToolDescriptor {
         id: ToolId::Text,

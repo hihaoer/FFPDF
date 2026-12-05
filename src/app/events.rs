@@ -735,6 +735,7 @@ impl App {
             annotation_mode: self.tab.annotation.mode_open,
             annotation_selected: self.tab.annotation.selected().is_some(),
             annotation_text_editing: self.tab.annotation.is_text_editing(),
+            annotation_multipoint: self.tab.annotation.is_multipoint_drawing(),
         }
     }
 
@@ -818,6 +819,14 @@ impl App {
                 if self.tab.annotation.reorder_selected(action) {
                     self.record_annotation_undo();
                 }
+            }
+            ShortcutAction::AnnotationFinishMultipoint => {
+                if self.tab.annotation.finish_multipoint(false) {
+                    self.record_annotation_undo();
+                }
+            }
+            ShortcutAction::AnnotationPopMultipointVertex => {
+                let _ = self.tab.annotation.pop_multipoint_vertex();
             }
             ShortcutAction::AnnotationNudge { dx_px, dy_px } => {
                 if let Some((source, _)) = self.tab.annotation.selected()

@@ -1708,3 +1708,99 @@ fn wavy_rect_and_layer_z_order_reorder_and_rasterize_cleanly() {
         .count();
     assert!(opaque_px > 500, "expected visible wavy stroke pixels, got {opaque_px}");
 }
+
+#[test]
+fn polygon_and_curve_magnetic_close_fill_vertex_edit_and_rasterize() {
+    let mut state = AnnotationState::default();
+    state.update(AnnotationMessage::ToggleMode);
+
+    // 1. Polygon with magnetic snap close + interior fill.
+    state.update(AnnotationMessage::SelectTool(ToolId::Polygon));
+    state.update(AnnotationMessage::ToggleFill(true));
+    assert!(state.pointer_down(hit_at(150.0, 150.0), false).consumed);
+    assert!(state.is_multipoint_drawing());
+    assert!(state.pointer_down(hit_at(350.0, 150.0), false).consumed);
+    assert!(state.pointer_down(hit_at(250.0, 320.0), false).consumed);
+
+    // Hover within 12px of start (150, 150) -> activates magnetic snap halo.
+    state.update_multipoint_hover(Some(hit_at(156.0, 154.0)), false);
+    assert!(state.multipoint_draft_on(0).unwrap().snapping_to_start);
+
+    // Click near start closes the triangle and keeps it selected.
+    let outcome = state.pointer_down(hit_at(156.0, 154.0), false);
+    assert!(outcome.consumed && outcome.recorded_edit);
+    assert!(!state.is_multipoint_drawing());
+    assert!(state.selected().is_some());
+    match &state.selected_annotation().unwrap().shape {
+        Shape::Polygon { points, closed } => {
+            assert_eq!(points.len(), 3);
+            assert!(*closed);
+        }
+        other => panic!("expected closed Polygon, got {other:?}"),
+    }
+
+    // Filled closed polygon hits interior centroid (250, 200).
+    let tf = PaperFrame::identity(page_rect(), Size::new(612.0, 792.0));
+    assert!(super::super::hit_test::hit_annotation(
+        state.selected_annotation().unwrap(),
+        tf.screen_to_vis(Point::new(250.0, 200.0)),
+        tf,
+        Size::new(612.0, 792.0),
+    ));
+
+    // Drag vertex 2 from (250, 320) to (250, 380) and verify undo.
+    assert!(state.pointer_down(hit_at(250.0, 320.0), false).consumed);
+    let moved_v = hit_at(250.0, 380.0);
+    state.pointer_drag(moved_v.point_vis, moved_v.view, PointerMods::default());
+    assert!(state.pointer_up().recorded_edit);
+    assert!(state.undo());
+
+    // 2. Smooth Curve with magnetic close + pop vertex + open double-click curve.
+    state.update(AnnotationMessage::SelectTool(ToolId::Curve));
+    state.update(AnnotationMessage::ToggleFill(true));
+    assert!(state.pointer_down(hit_at(120.0, 460.0), false).consumed);
+    assert!(state.pointer_down(hit_at(260.0, 420.0), false).consumed);
+    assert!(state.pointer_down(hit_at(380.0, 500.0), false).consumed);
+    assert!(state.pointer_down(hit_at(450.0, 600.0), false).consumed);
+    // Backspace pops the extra 4th vertex back to 3 vertices.
+    assert!(state.pop_multipoint_vertex());
+    assert_eq!(state.multipoint_draft_on(0).unwrap().points.len(), 3);
+    // Click within 12px of start (120, 460) closes the smooth loop!
+    assert!(state.pointer_down(hit_at(124.0, 465.0), false).recorded_edit);
+    match &state.selected_annotation().unwrap().shape {
+        Shape::Curve { points, closed } => {
+            assert_eq!(points.len(), 3);
+            assert!(*closed);
+        }
+        other => panic!("expected closed Curve, got {other:?}"),
+    }
+
+    // Open curve ended by double-click.
+    assert!(state.pointer_down(hit_at(400.0, 120.0), false).consumed);
+    assert!(state.pointer_down(hit_at(480.0, 180.0), false).consumed);
+    assert!(state.pointer_down(hit_at(480.0, 180.0), true).recorded_edit);
+    match &state.selected_annotation().unwrap().shape {
+        Shape::Curve { points, closed } => {
+            assert_eq!(points.len(), 2);
+            assert!(!*closed);
+        }
+        other => panic!("expected open Curve, got {other:?}"),
+    }
+
+    // Offscreen rasterizer renders all 3 polygon/curve annotations cleanly.
+    let anns = state.page_annotations(0).unwrap();
+    let (_, pixmap) = super::super::rasterize::render_annotations_tight_pixmap(
+        anns,
+        Size::new(612.0, 792.0),
+        144.0,
+    )
+    .expect("polygon and curve annotations should rasterize");
+    let opaque_px = pixmap
+        .data()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[3] > 20)
+        .count();
+    assert!(opaque_px > 2_000, "expected filled polygon/curve pixels, got {opaque_px}");
+}

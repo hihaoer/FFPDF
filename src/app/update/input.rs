@@ -351,6 +351,13 @@ impl App {
                     self.context_menu = None;
                     return Task::none();
                 }
+                if self.tab.annotation.is_multipoint_drawing() {
+                    if self.tab.annotation.finish_multipoint(false) {
+                        self.record_annotation_undo();
+                    }
+                    self.context_menu = None;
+                    return Task::none();
+                }
                 if let Some((pages, anchor_slot, anchor_top_pt)) = self.selected_markup_pages() {
                     let selected_text = self
                         .tab
@@ -379,6 +386,14 @@ impl App {
                     });
                 } else {
                     self.context_menu = None;
+                }
+            }
+            Interaction::Hovered { at } => {
+                if self.tab.annotation.is_multipoint_drawing() {
+                    let hit = self.annotation_page_hit(at);
+                    self.tab
+                        .annotation
+                        .update_multipoint_hover(hit, self.modifiers.shift());
                 }
             }
         }
@@ -690,6 +705,8 @@ impl App {
                 self.record_annotation_undo();
             }
             return iced::widget::operation::focus(iced::widget::Id::new("document"));
+        } else if self.tab.annotation.cancel_multipoint() {
+            return Task::none();
         } else if self.tab.annotation.cancel_drag() {
             self.gesture.annotation_space_held = false;
             return Task::none();

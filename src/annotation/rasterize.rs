@@ -535,6 +535,62 @@ fn draw_single_annotation(
                 );
             }
         }
+        Shape::Polygon { points, closed } => {
+            if points.len() < 2 {
+                return;
+            }
+            let screen_pts: Vec<Point> = points.iter().map(|p| tf.norm_to_screen(*p)).collect();
+            if let Some(path) =
+                paths::skia_path(|sink| paths::emit_polyline(sink, &screen_pts, *closed))
+            {
+                if *closed && style.fill_enabled {
+                    pixmap.fill_path(
+                        &path,
+                        &paint_for(fill_color),
+                        FillRule::Winding,
+                        xform,
+                        None,
+                    );
+                }
+                if style.stroke_width > 0.05 {
+                    let cap = if dash.is_some() {
+                        dash_cap
+                    } else {
+                        LineCap::Round
+                    };
+                    let stroke = make_stroke(stroke_px, cap, LineJoin::Round, true);
+                    pixmap.stroke_path(&path, &paint_for(stroke_color), &stroke, xform, None);
+                }
+            }
+        }
+        Shape::Curve { points, closed } => {
+            if points.len() < 2 {
+                return;
+            }
+            let screen_pts: Vec<Point> = points.iter().map(|p| tf.norm_to_screen(*p)).collect();
+            if let Some(path) =
+                paths::skia_path(|sink| paths::emit_catmull_rom(sink, &screen_pts, *closed))
+            {
+                if *closed && style.fill_enabled {
+                    pixmap.fill_path(
+                        &path,
+                        &paint_for(fill_color),
+                        FillRule::Winding,
+                        xform,
+                        None,
+                    );
+                }
+                if style.stroke_width > 0.05 {
+                    let cap = if dash.is_some() {
+                        dash_cap
+                    } else {
+                        LineCap::Round
+                    };
+                    let stroke = make_stroke(stroke_px, cap, LineJoin::Round, true);
+                    pixmap.stroke_path(&path, &paint_for(stroke_color), &stroke, xform, None);
+                }
+            }
+        }
         Shape::Highlight { quads, kind } => {
             let paint = paint_for(stroke_color);
             for (a, b) in quads {

@@ -66,6 +66,9 @@ pub enum Interaction {
         at: Point,
         window_at: Point,
     },
+    Hovered {
+        at: Point,
+    },
 }
 
 /// Read-only view of annotation state passed into the virtualized page widget.
@@ -441,7 +444,18 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                         });
                     }
                 }
-                Drag::None => {}
+                Drag::None => {
+                    if !self.viewer.presenting
+                        && self
+                            .annotations
+                            .is_some_and(|o| o.state.is_multipoint_drawing())
+                        && bounds.contains(*position)
+                    {
+                        publish(Interaction::Hovered {
+                            at: local(*position),
+                        });
+                    }
+                }
             },
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
                 if matches!(

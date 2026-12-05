@@ -143,6 +143,12 @@ impl AnnotationState {
                 original,
                 ..
             }
+            | ActiveDrag::DragVertex {
+                source,
+                id,
+                original,
+                ..
+            }
             | ActiveDrag::ResizeBubbleTail {
                 source,
                 id,
@@ -494,6 +500,48 @@ impl AnnotationState {
                         index: inserted_idx,
                     })
                 }
+                SelectionHandle::Vertex(idx) => {
+                    if double_click {
+                        let mut updated = selected_ann.clone();
+                        let removed = match &mut updated.shape {
+                            Shape::Polygon { points, closed }
+                            | Shape::Curve { points, closed } => {
+                                let min_keep = if *closed { 3 } else { 2 };
+                                if points.len() > min_keep && idx < points.len() {
+                                    points.remove(idx);
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            _ => false,
+                        };
+                        if removed
+                            && let Some(list) = self.annotations.get_mut(&hit.source)
+                            && let Some(slot) = list.iter_mut().find(|a| a.id == sel_id)
+                        {
+                            *slot = updated.clone();
+                            self.history.push(AnnotationCommand::Replace {
+                                source: hit.source,
+                                before: selected_ann,
+                                after: updated,
+                            });
+                            return PointerDownOutcome {
+                                consumed: true,
+                                focus_text_input: false,
+                                recorded_edit: true,
+                            };
+                        }
+                        None
+                    } else {
+                        Some(ActiveDrag::DragVertex {
+                            source: hit.source,
+                            id: sel_id,
+                            original: selected_ann,
+                            index: idx,
+                        })
+                    }
+                }
                 SelectionHandle::Rotate(corner) => {
                     let center_vis = selected_ann
                         .visual_bounds(paper, paper.page_points)
@@ -646,6 +694,74 @@ impl AnnotationState {
             }
             self.selected = None;
             return PointerDownOutcome::default();
+        }
+
+        // 3.5 Multi-click Polygon / Curve tools with magnetic close-to-start snapping.
+        if matches!(tool, ToolId::Polygon | ToolId::Curve) {
+            if !self.visible {
+                self.visible = true;
+            }
+            if let Some(draft) = &self.multipoint
+                && draft.source == hit.source
+                && draft.tool == tool
+            {
+                let start_screen = paper.norm_to_screen(draft.points[0]);
+                let snap_close = draft.points.len() >= 3
+                    && (draft.snapping_to_start
+                        || start_screen.distance(hit.point_screen)
+                            <= super::super::interaction::MAGNETIC_SNAP_PX);
+                if snap_close {
+                    let recorded_edit = self.finish_multipoint(true);
+                    return PointerDownOutcome {
+                        consumed: true,
+                        focus_text_input: false,
+                        recorded_edit,
+                    };
+                }
+                if double_click && draft.points.len() >= 2 {
+                    let recorded_edit = self.finish_multipoint(false);
+                    return PointerDownOutcome {
+                        consumed: true,
+                        focus_text_input: false,
+                        recorded_edit,
+                    };
+                }
+                let next_vis = hit.point_vis;
+                let next_norm = paper.vis_to_norm(next_vis);
+                if let Some(draft) = &mut self.multipoint {
+                    let duplicate = draft
+                        .points
+                        .last()
+                        .is_some_and(|prev| paper.norm_to_screen(*prev).distance(hit.point_screen) < 1.5);
+                    if !duplicate {
+                        draft.points.push(next_norm);
+                    }
+                    draft.cursor_vis = Some(hit.point_vis);
+                    draft.snapping_to_start = false;
+                }
+                return PointerDownOutcome {
+                    consumed: true,
+                    focus_text_input: false,
+                    recorded_edit: false,
+                };
+            }
+            let recorded_prev = self.finish_multipoint(false);
+            self.selected = None;
+            let style = self.style_for(tool);
+            let first_norm = paper.vis_to_norm(hit.point_vis);
+            self.multipoint = Some(super::super::interaction::MultiPointDraft {
+                source: hit.source,
+                tool,
+                points: vec![first_norm],
+                cursor_vis: Some(hit.point_vis),
+                snapping_to_start: false,
+                style,
+            });
+            return PointerDownOutcome {
+                consumed: true,
+                focus_text_input: false,
+                recorded_edit: recorded_prev,
+            };
         }
 
         // 4. Ready geometric / freehand drawing tool (including non-text highlight brush): start drawing on this page.
@@ -1028,6 +1144,32 @@ impl AnnotationState {
                     }
                 }
             }
+            ActiveDrag::DragVertex {
+                source,
+                id,
+                original,
+                index,
+            } => {
+                let local_vis = if original.rotation.abs() > 1e-5 && original.supports_rotation() {
+                    let center = original.visual_bounds(tf, tf.page_points).center();
+                    super::super::geometry::rotate_vis(point_vis, center, -original.rotation)
+                } else {
+                    point_vis
+                };
+                let norm = tf.vis_to_norm(local_vis);
+                if let Some(list) = self.annotations.get_mut(source)
+                    && let Some(slot) = list.iter_mut().find(|a| a.id == *id)
+                {
+                    match &mut slot.shape {
+                        Shape::Polygon { points, .. } | Shape::Curve { points, .. }
+                            if *index < points.len() =>
+                        {
+                            points[*index] = norm;
+                        }
+                        _ => {}
+                    }
+                }
+            }
             ActiveDrag::ResizeBubbleTail {
                 source,
                 id,
@@ -1277,6 +1419,12 @@ impl AnnotationState {
                 original,
                 ..
             }
+            | ActiveDrag::DragVertex {
+                source,
+                id,
+                original,
+                ..
+            }
             | ActiveDrag::ResizeBubbleTail {
                 source,
                 id,
@@ -1413,7 +1561,7 @@ impl AnnotationState {
                 ActiveDrag::ResizeEndpoint { .. } => {
                     custom(mouse::Interaction::Crosshair, CustomCursor::OpenCrosshair)
                 }
-                ActiveDrag::DragControlPoint { .. } => {
+                ActiveDrag::DragControlPoint { .. } | ActiveDrag::DragVertex { .. } => {
                     custom(mouse::Interaction::Grabbing, CustomCursor::Grabbing)
                 }
             });
@@ -1457,6 +1605,7 @@ impl AnnotationState {
                         },
                         SelectionHandle::ControlPoint(_)
                         | SelectionHandle::CurveInsert(_)
+                        | SelectionHandle::Vertex(_)
                         | SelectionHandle::BubbleTail => standard(handle.cursor()),
                     });
                 }
@@ -1524,7 +1673,12 @@ impl AnnotationState {
                     mouse::Interaction::Crosshair,
                     CustomCursor::BubbleCrosshair,
                 )),
-                ToolId::Rect | ToolId::Ellipse | ToolId::Line | ToolId::Arrow => Some(custom(
+                ToolId::Rect
+                | ToolId::Ellipse
+                | ToolId::Line
+                | ToolId::Arrow
+                | ToolId::Polygon
+                | ToolId::Curve => Some(custom(
                     mouse::Interaction::Crosshair,
                     CustomCursor::OpenCrosshair,
                 )),

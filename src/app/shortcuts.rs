@@ -34,6 +34,7 @@ pub(super) struct ShortcutContext {
     pub annotation_mode: bool,
     pub annotation_selected: bool,
     pub annotation_text_editing: bool,
+    pub annotation_multipoint: bool,
 }
 
 /// Semantic action produced by resolving a keyboard shortcut.
@@ -69,6 +70,8 @@ pub(super) enum ShortcutAction {
     AnnotationSelectTool(ToolId),
     AnnotationDeleteSelected,
     AnnotationReorder(LayerAction),
+    AnnotationFinishMultipoint,
+    AnnotationPopMultipointVertex,
     AnnotationNudge { dx_px: f32, dy_px: f32 },
     AnnotationPaste,
 
@@ -367,6 +370,18 @@ fn annotation_scope(ctx: ShortcutContext, key: &Key, modifiers: keyboard::Modifi
         && matches!(key.as_ref(), Key::Character("v" | "V"))
     {
         return KeyOutcome::Action(ShortcutAction::AnnotationPaste);
+    }
+
+    if ctx.annotation_multipoint {
+        match key.as_ref() {
+            Key::Named(Named::Enter) => {
+                return KeyOutcome::Action(ShortcutAction::AnnotationFinishMultipoint);
+            }
+            Key::Named(Named::Backspace) => {
+                return KeyOutcome::Action(ShortcutAction::AnnotationPopMultipointVertex);
+            }
+            _ => {}
+        }
     }
 
     if ctx.annotation_selected {

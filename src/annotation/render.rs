@@ -35,6 +35,7 @@ pub fn page_has_content(state: &AnnotationState, source: PageSourceId) -> bool {
         .page_annotations(source)
         .is_some_and(|list| !list.is_empty())
         || state.preview_on(source).is_some()
+        || state.multipoint_draft_on(source).is_some()
         || state.area_text_preview_on(source).is_some()
         || state
             .active_text_edit()
@@ -74,6 +75,9 @@ pub fn draw_page_annotations_unclipped<'a>(
         }
         if let Some(preview) = state.preview_on(source) {
             draw_annotation(frame, preview, paper);
+        }
+        if let Some(draft) = state.multipoint_draft_on(source) {
+            draw_multipoint_draft(frame, draft, paper);
         }
         if let Some(area_rect) = state.area_text_preview_on(source) {
             let tl = paper.vis_to_screen(VisPoint::new(area_rect.x0, area_rect.y0));
@@ -394,6 +398,13 @@ fn draw_selection_overlay_local(
             // Start & end endpoint squares.
             draw_handle_square(frame, pts[0]);
             draw_handle_square(frame, *pts.last().unwrap());
+        }
+        Shape::Polygon { points, .. } | Shape::Curve { points, .. } => {
+            let bounds = ann.visual_bounds(tf, page_points);
+            draw_eight_handle_box(frame, bounds, tf, outline_stroke);
+            for pt in points {
+                draw_control_point_handle(frame, tf.norm_to_screen(*pt));
+            }
         }
         Shape::Rect { .. }
         | Shape::Ellipse { .. }
@@ -780,6 +791,57 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
                 );
             }
         }
+        Shape::Polygon { points, closed } => {
+            if points.len() < 2 {
+                if let Some(&p) = points.first() {
+                    let pt = tf.norm_to_screen(p);
+                    frame.fill(&Path::circle(pt, (stroke_px * 0.5).max(2.0)), stroke_color);
+                }
+                return;
+            }
+            let screen_pts: Vec<Point> = points.iter().map(|p| tf.norm_to_screen(*p)).collect();
+            let path = paths::canvas_path(|sink| paths::emit_polyline(sink, &screen_pts, *closed));
+            if *closed && style.fill_enabled {
+                frame.fill(&path, fill_color);
+            }
+            if style.stroke_width > 0.05 {
+                let cap = if dash_slice.is_some() {
+                    dash_cap
+                } else {
+                    LineCap::Round
+                };
+                frame.stroke(
+                    &path,
+                    styled_stroke(stroke_px, stroke_color, cap, LineJoin::Round, dash_slice),
+                );
+            }
+        }
+        Shape::Curve { points, closed } => {
+            if points.len() < 2 {
+                if let Some(&p) = points.first() {
+                    let pt = tf.norm_to_screen(p);
+                    frame.fill(&Path::circle(pt, (stroke_px * 0.5).max(2.0)), stroke_color);
+                }
+                return;
+            }
+            let screen_pts: Vec<Point> = points.iter().map(|p| tf.norm_to_screen(*p)).collect();
+            let path =
+                paths::canvas_path(|sink| paths::emit_catmull_rom(sink, &screen_pts, *closed));
+            if *closed && style.fill_enabled {
+                frame.fill(&path, fill_color);
+            }
+            if style.stroke_width > 0.05 {
+                let cap = if dash_slice.is_some() {
+                    dash_cap
+                } else {
+                    LineCap::Round
+                };
+                frame.stroke(
+                    &path,
+                    styled_stroke(stroke_px, stroke_color, cap, LineJoin::Round, dash_slice),
+                );
+            }
+        }
         Shape::Highlight { quads, kind } => {
             for (a, b) in quads {
                 let (rect, radius) = paths::highlight_quad_screen(*a, *b, tf, unit_px);
@@ -963,4 +1025,101 @@ fn rounded_rect_path(rect: Rectangle, radius: f32) -> Path {
 
 fn ellipse_path(cx: f32, cy: f32, rx: f32, ry: f32) -> Path {
     paths::canvas_path(|sink| paths::emit_ellipse(sink, cx, cy, rx, ry))
+}
+
+/// Renders an in-flight multi-click Polygon or Curve draft, including its live
+/// rubber-band preview, vertex dots, and the dual-ring magnetic snap halo when
+/// the cursor approaches the start point.
+fn draw_multipoint_draft(
+    frame: &mut Frame,
+    draft: &super::interaction::MultiPointDraft,
+    tf: PaperFrame,
+) {
+    if draft.points.is_empty() {
+        return;
+    }
+    let style = draft.style;
+    let stroke_color = rgba_with_opacity(style.color, style.opacity);
+    let fill_color = rgba_with_opacity(style.fill_color, (style.opacity * 0.65).max(0.15));
+    let stroke_px = tf.stroke_px(style.stroke_width);
+    let dash = paths::dash_segments(style.stroke_pattern, stroke_px, style.dash_scale);
+    let dash_slice = dash.as_deref();
+    let dash_cap = if style.stroke_pattern == super::model::StrokePattern::Dotted {
+        LineCap::Round
+    } else {
+        LineCap::Butt
+    };
+    let cap = if dash_slice.is_some() {
+        dash_cap
+    } else {
+        LineCap::Round
+    };
+
+    let mut preview_pts: Vec<Point> = draft
+        .points
+        .iter()
+        .map(|p| tf.norm_to_screen(*p))
+        .collect();
+    let closed = draft.snapping_to_start && preview_pts.len() >= 3;
+    if !closed
+        && let Some(cursor_vis) = draft.cursor_vis
+    {
+        preview_pts.push(tf.vis_to_screen(cursor_vis));
+    }
+
+    if preview_pts.len() >= 2 {
+        let is_curve = draft.tool == super::tool::ToolId::Curve;
+        let path = if is_curve {
+            paths::canvas_path(|sink| paths::emit_catmull_rom(sink, &preview_pts, closed))
+        } else {
+            paths::canvas_path(|sink| paths::emit_polyline(sink, &preview_pts, closed))
+        };
+        if closed && style.fill_enabled {
+            frame.fill(&path, fill_color);
+        }
+        if style.stroke_width > 0.05 {
+            frame.stroke(
+                &path,
+                styled_stroke(stroke_px, stroke_color, cap, LineJoin::Round, dash_slice),
+            );
+        }
+    }
+
+    // Committed vertex dots.
+    for (i, pt) in draft.points.iter().enumerate() {
+        let p = tf.norm_to_screen(*pt);
+        if i == 0 && draft.snapping_to_start {
+            // Dual-ring magnetic snap halo around the start anchor.
+            let outer = Path::circle(p, super::interaction::MAGNETIC_SNAP_PX);
+            frame.fill(
+                &outer,
+                Color {
+                    a: 0.16,
+                    ..SELECTION_BLUE
+                },
+            );
+            frame.stroke(
+                &outer,
+                Stroke::default()
+                    .with_width(1.6)
+                    .with_color(SELECTION_BLUE),
+            );
+            let inner = Path::circle(p, 5.2);
+            frame.fill(&inner, SELECTION_BLUE);
+            frame.stroke(
+                &inner,
+                Stroke::default().with_width(1.6).with_color(Color::WHITE),
+            );
+        } else {
+            let r = if i == 0 { 4.5 } else { 3.5 };
+            let dot = Path::circle(p, r);
+            frame.fill(&dot, Color::WHITE);
+            frame.stroke(
+                &dot,
+                Stroke::default()
+                    .with_width(1.4)
+                    .with_color(SELECTION_BLUE),
+            );
+        }
+    }
 }

@@ -323,6 +323,18 @@ pub enum Shape {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         control_points: Vec<NormPoint>,
     },
+    /// Multi-segment polyline or closed polygon (`closed = true` enables interior fill).
+    Polygon {
+        points: Vec<NormPoint>,
+        #[serde(default)]
+        closed: bool,
+    },
+    /// Multi-point smooth Centripetal Catmull-Rom open or closed curve.
+    Curve {
+        points: Vec<NormPoint>,
+        #[serde(default)]
+        closed: bool,
+    },
     /// Line-aligned PDF text markup quads `(a, b)` in unrotated normalized space.
     Highlight {
         quads: Vec<(NormPoint, NormPoint)>,
@@ -531,6 +543,8 @@ impl Annotation {
             Shape::Ellipse { .. } => ToolId::Ellipse,
             Shape::Line { .. } => ToolId::Line,
             Shape::Arrow { .. } => ToolId::Arrow,
+            Shape::Polygon { .. } => ToolId::Polygon,
+            Shape::Curve { .. } => ToolId::Curve,
             Shape::Highlight { .. } => ToolId::Highlight,
             Shape::Freehand { .. } => ToolId::Freehand,
             Shape::Text { .. } => ToolId::Text,
@@ -588,6 +602,20 @@ impl Annotation {
             }
             Shape::Freehand { points } => {
                 let mut iter = points.iter().map(|(p, _)| tf.norm_to_vis(*p));
+                let Some(first) = iter.next() else {
+                    return VisRect::default();
+                };
+                let mut r = VisRect::new(first.x, first.y, first.x, first.y);
+                for pt in iter {
+                    r.x0 = r.x0.min(pt.x);
+                    r.y0 = r.y0.min(pt.y);
+                    r.x1 = r.x1.max(pt.x);
+                    r.y1 = r.y1.max(pt.y);
+                }
+                r
+            }
+            Shape::Polygon { points, .. } | Shape::Curve { points, .. } => {
+                let mut iter = points.iter().map(|p| tf.norm_to_vis(*p));
                 let Some(first) = iter.next() else {
                     return VisRect::default();
                 };
@@ -780,6 +808,33 @@ impl Annotation {
                     points: moved_points,
                 }
             }
+            Shape::Polygon { points, closed } | Shape::Curve { points, closed } => {
+                let local_c = local.center();
+                let src_unit = src_paper.px_per_unit();
+                let moved_points = points
+                    .iter()
+                    .map(|p| {
+                        let v = src_paper.norm_to_vis(*p);
+                        let ox = (v.x - local_c.x) * src_unit;
+                        let oy = (v.y - local_c.y) * src_unit;
+                        dst_paper.vis_to_norm(VisPoint::new(
+                            new_center_dst.x + dst_paper.px_to_vis(ox),
+                            new_center_dst.y + dst_paper.px_to_vis(oy),
+                        ))
+                    })
+                    .collect();
+                if matches!(self.shape, Shape::Polygon { .. }) {
+                    Shape::Polygon {
+                        points: moved_points,
+                        closed: *closed,
+                    }
+                } else {
+                    Shape::Curve {
+                        points: moved_points,
+                        closed: *closed,
+                    }
+                }
+            }
             Shape::Line { .. } | Shape::Arrow { .. } | Shape::Highlight { .. } => unreachable!(),
         };
 
@@ -861,6 +916,14 @@ impl Annotation {
             },
             Shape::Freehand { points } => Shape::Freehand {
                 points: points.iter().map(|(p, pr)| (map(*p), *pr)).collect(),
+            },
+            Shape::Polygon { points, closed } => Shape::Polygon {
+                points: points.iter().map(|p| map(*p)).collect(),
+                closed: *closed,
+            },
+            Shape::Curve { points, closed } => Shape::Curve {
+                points: points.iter().map(|p| map(*p)).collect(),
+                closed: *closed,
             },
             Shape::Text {
                 anchor,
@@ -951,6 +1014,14 @@ impl Annotation {
             },
             Shape::Freehand { points } => Shape::Freehand {
                 points: points.iter().map(|(p, pr)| (map_pt(*p), *pr)).collect(),
+            },
+            Shape::Polygon { points, closed } => Shape::Polygon {
+                points: points.iter().map(|p| map_pt(*p)).collect(),
+                closed: *closed,
+            },
+            Shape::Curve { points, closed } => Shape::Curve {
+                points: points.iter().map(|p| map_pt(*p)).collect(),
+                closed: *closed,
             },
             Shape::Text {
                 anchor,
@@ -1068,6 +1139,8 @@ impl Annotation {
                 Shape::Ellipse { .. }
                 | Shape::Line { .. }
                 | Shape::Arrow { .. }
+                | Shape::Polygon { .. }
+                | Shape::Curve { .. }
                 | Shape::Freehand { .. } => {
                     if out.style.stroke_width > 0.0 {
                         out.style.stroke_width = (out.style.stroke_width * factor).clamp(0.5, 64.0);
@@ -1110,6 +1183,8 @@ impl Annotation {
                     Shape::Rect { .. }
                         | Shape::Ellipse { .. }
                         | Shape::Image { .. }
+                        | Shape::Polygon { .. }
+                        | Shape::Curve { .. }
                         | Shape::Freehand { .. }
                 ));
 
@@ -1150,6 +1225,14 @@ impl Annotation {
                 },
                 Shape::Freehand { points } => Shape::Freehand {
                     points: points.iter().map(|(p, pr)| (map_norm(*p), *pr)).collect(),
+                },
+                Shape::Polygon { points, closed } => Shape::Polygon {
+                    points: points.iter().map(|p| map_norm(*p)).collect(),
+                    closed: *closed,
+                },
+                Shape::Curve { points, closed } => Shape::Curve {
+                    points: points.iter().map(|p| map_norm(*p)).collect(),
+                    closed: *closed,
                 },
                 Shape::Image {
                     a,
@@ -1256,6 +1339,31 @@ impl Annotation {
                     .collect();
                 Shape::Freehand {
                     points: baked_points,
+                }
+            }
+            Shape::Polygon { points, closed } | Shape::Curve { points, closed } => {
+                let local_c = local.center();
+                let src_unit = src_paper.px_per_unit();
+                let baked_points = points
+                    .iter()
+                    .map(|p| {
+                        let v = src_paper.norm_to_vis(*p);
+                        let ox = (v.x - local_c.x) * src_unit;
+                        let oy = (v.y - local_c.y) * src_unit;
+                        dst_paper
+                            .screen_to_norm(iced::Point::new(new_center.x + ox, new_center.y + oy))
+                    })
+                    .collect();
+                if matches!(self.shape, Shape::Polygon { .. }) {
+                    Shape::Polygon {
+                        points: baked_points,
+                        closed: *closed,
+                    }
+                } else {
+                    Shape::Curve {
+                        points: baked_points,
+                        closed: *closed,
+                    }
                 }
             }
             Shape::Line { .. } | Shape::Arrow { .. } | Shape::Highlight { .. } => unreachable!(),

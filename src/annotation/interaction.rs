@@ -65,6 +65,8 @@ pub enum SelectionHandle {
     ControlPoint(usize),
     /// Virtual `+` midpoint on segment `seg_idx` of a `Line` or `Arrow`: dragging inserts a new anchor.
     CurveInsert(usize),
+    /// Individual vertex handle `points[idx]` on a `Polygon` or `Curve`.
+    Vertex(usize),
     BubbleTail,
 }
 
@@ -74,10 +76,29 @@ impl SelectionHandle {
             Self::Box(h) => h.cursor(),
             Self::Rotate(_) => mouse::Interaction::Grab,
             Self::LineStart | Self::LineEnd => mouse::Interaction::Crosshair,
-            Self::ControlPoint(_) | Self::CurveInsert(_) => mouse::Interaction::Pointer,
+            Self::ControlPoint(_) | Self::CurveInsert(_) | Self::Vertex(_) => {
+                mouse::Interaction::Pointer
+            }
             Self::BubbleTail => mouse::Interaction::Pointer,
         }
     }
+}
+
+/// Magnetic close-to-start snap radius in logical screen pixels for Polygon & Curve tools.
+pub const MAGNETIC_SNAP_PX: f32 = 12.0;
+
+/// Active multi-click drawing draft for `ToolId::Polygon` and `ToolId::Curve`.
+#[derive(Debug, Clone)]
+pub struct MultiPointDraft {
+    pub source: PageSourceId,
+    /// Either `ToolId::Polygon` or `ToolId::Curve`.
+    pub tool: ToolId,
+    pub points: Vec<NormPoint>,
+    /// Live pointer position in visual page space for rubber-band preview.
+    pub cursor_vis: Option<VisPoint>,
+    /// `true` when `points.len() >= 3` and the cursor is within [`MAGNETIC_SNAP_PX`] of `points[0]`.
+    pub snapping_to_start: bool,
+    pub style: AnnotationStyle,
 }
 
 /// Distinguishes plain text inline editing from speech-bubble inline editing.
@@ -236,6 +257,12 @@ pub enum ActiveDrag {
         scale_properties: bool,
     },
     DragControlPoint {
+        source: PageSourceId,
+        id: AnnotationId,
+        original: Annotation,
+        index: usize,
+    },
+    DragVertex {
         source: PageSourceId,
         id: AnnotationId,
         original: Annotation,
@@ -413,6 +440,15 @@ pub fn hit_selection_handle(
                 }
             }
             None
+        }
+        Shape::Polygon { points, .. } | Shape::Curve { points, .. } => {
+            for (idx, pt) in points.iter().enumerate() {
+                let p = tf.norm_to_vis(*pt);
+                if local_point.distance(p) <= tol {
+                    return Some(SelectionHandle::Vertex(idx));
+                }
+            }
+            bbox::hit_handle(bounds, local_point, tol).map(SelectionHandle::Box)
         }
         Shape::Rect { .. }
         | Shape::Ellipse { .. }

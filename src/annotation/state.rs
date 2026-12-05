@@ -20,7 +20,7 @@ use super::bubble::{BubbleMetrics, body_tl_for_tip, layout_bubble_cached};
 use super::color::{ColorPaletteState, ColorTarget};
 use super::geometry::{NormPoint, PageView, VisPoint, VisRect};
 use super::history::{AnnotationCommand, AnnotationHistory, CoalesceKind};
-use super::interaction::{ActiveDrag, ActiveTextEdit, PageHit, TextEditTarget};
+use super::interaction::{ActiveDrag, ActiveTextEdit, MultiPointDraft, PageHit, TextEditTarget};
 use super::model::{
     Annotation, AnnotationId, AnnotationStyle, EndpointStyle, LayerAction, PageSourceId,
     RectBorderStyle, Shape, StrokePattern, TextKind, TextMarkupKind,
@@ -108,6 +108,8 @@ pub struct AnnotationState {
     selected: Option<(PageSourceId, AnnotationId)>,
     /// In-flight drawing / moving / resizing drag state.
     drag: Option<ActiveDrag>,
+    /// Active multi-click Polygon / Curve drawing draft (persists across clicks until closed or finished).
+    multipoint: Option<MultiPointDraft>,
     /// Active inline native-IME text editor overlay (for `ToolId::Text`).
     text_edit: Option<ActiveTextEdit>,
     /// Command-pattern Undo/Redo history stack.
@@ -137,6 +139,7 @@ impl Default for AnnotationState {
             annotations: HashMap::new(),
             selected: None,
             drag: None,
+            multipoint: None,
             text_edit: None,
             history: AnnotationHistory::default(),
             saved_visible: true,
@@ -165,6 +168,7 @@ impl AnnotationState {
         self.saved_visible = true;
         self.selected = None;
         self.drag = None;
+        self.multipoint = None;
         self.text_edit = None;
         self.mode_open = false;
         self.reader_mode_open = false;
@@ -190,6 +194,7 @@ impl AnnotationState {
         self.saved_visible = loaded.visible;
         self.selected = None;
         self.drag = None;
+        self.multipoint = None;
         self.text_edit = None;
         self.history.clear();
         let max_id = self
@@ -269,6 +274,7 @@ impl AnnotationState {
 
     pub fn undo(&mut self) -> bool {
         self.cancel_drag();
+        self.multipoint = None;
         self.text_edit = None;
         let Some(selection) = self.history.undo(&mut self.annotations) else {
             return false;
@@ -279,6 +285,7 @@ impl AnnotationState {
 
     pub fn redo(&mut self) -> bool {
         self.cancel_drag();
+        self.multipoint = None;
         self.text_edit = None;
         let Some(selection) = self.history.redo(&mut self.annotations) else {
             return false;
@@ -347,6 +354,117 @@ impl AnnotationState {
         self.drag.is_some()
     }
 
+    pub fn is_multipoint_drawing(&self) -> bool {
+        self.multipoint.is_some()
+    }
+
+    pub fn multipoint_draft_on(&self, source: PageSourceId) -> Option<&MultiPointDraft> {
+        self.multipoint
+            .as_ref()
+            .filter(|draft| draft.source == source)
+    }
+
+    /// Updates the rubber-band preview and magnetic-close snap indicator for an
+    /// active multi-click Polygon or Curve draft.
+    pub fn update_multipoint_hover(&mut self, hit: Option<PageHit>, shift: bool) {
+        let Some(draft) = &mut self.multipoint else {
+            return;
+        };
+        let Some(hit) = hit else {
+            draft.cursor_vis = None;
+            draft.snapping_to_start = false;
+            return;
+        };
+        if hit.source != draft.source {
+            draft.cursor_vis = None;
+            draft.snapping_to_start = false;
+            return;
+        }
+        let paper = hit.view.paper_frame();
+        if draft.points.len() >= 3 {
+            let start_screen = paper.norm_to_screen(draft.points[0]);
+            if start_screen.distance(hit.point_screen) <= super::interaction::MAGNETIC_SNAP_PX {
+                draft.snapping_to_start = true;
+                draft.cursor_vis = Some(paper.norm_to_vis(draft.points[0]));
+                return;
+            }
+        }
+        draft.snapping_to_start = false;
+        let next_vis = if shift
+            && draft.tool == ToolId::Polygon
+            && let Some(&last) = draft.points.last()
+        {
+            let prev = paper.norm_to_vis(last);
+            let (dx, dy) = super::geometry::constrain_angle_45(
+                hit.point_vis.x - prev.x,
+                hit.point_vis.y - prev.y,
+            );
+            VisPoint::new(prev.x + dx, prev.y + dy)
+        } else {
+            hit.point_vis
+        };
+        draft.cursor_vis = Some(next_vis);
+    }
+
+    /// Commits the active Polygon / Curve draft (open or closed), leaving the
+    /// newly created annotation selected.
+    pub fn finish_multipoint(&mut self, closed: bool) -> bool {
+        let Some(draft) = self.multipoint.take() else {
+            return false;
+        };
+        let min_pts = if closed { 3 } else { 2 };
+        if draft.points.len() < min_pts {
+            return false;
+        }
+        let shape = if draft.tool == ToolId::Curve {
+            Shape::Curve {
+                points: draft.points,
+                closed,
+            }
+        } else {
+            Shape::Polygon {
+                points: draft.points,
+                closed,
+            }
+        };
+        let id = self.allocate_id();
+        let ann = Annotation {
+            id,
+            shape,
+            style: draft.style,
+            rotation: 0.0,
+        };
+        self.annotations
+            .entry(draft.source)
+            .or_default()
+            .push(ann.clone());
+        self.selected = Some((draft.source, id));
+        self.history.push(AnnotationCommand::Add {
+            source: draft.source,
+            ann,
+        });
+        true
+    }
+
+    /// Removes the last placed vertex from an active Polygon/Curve draft (`Backspace`).
+    pub fn pop_multipoint_vertex(&mut self) -> bool {
+        let Some(draft) = &mut self.multipoint else {
+            return false;
+        };
+        let _ = draft.points.pop();
+        if draft.points.is_empty() {
+            self.multipoint = None;
+        } else {
+            draft.snapping_to_start = false;
+        }
+        true
+    }
+
+    /// Discards the active Polygon/Curve draft without committing (`Escape`).
+    pub fn cancel_multipoint(&mut self) -> bool {
+        self.multipoint.take().is_some()
+    }
+
     pub fn text_highlight_drag(&self) -> Option<(Point, Granularity)> {
         match &self.drag {
             Some(ActiveDrag::TextHighlight {
@@ -367,6 +485,7 @@ impl AnnotationState {
                 | ActiveDrag::ResizeBox { source, .. }
                 | ActiveDrag::ResizeEndpoint { source, .. }
                 | ActiveDrag::DragControlPoint { source, .. }
+                | ActiveDrag::DragVertex { source, .. }
                 | ActiveDrag::ResizeBubbleTail { source, .. }
                 | ActiveDrag::Rotate { source, .. },
             ) => Some(*source),
@@ -450,8 +569,11 @@ impl AnnotationState {
             self.properties_collapsed = false;
         } else {
             if self.text_edit.is_some() {
-                recorded_edit = self.commit_text_edit();
+                recorded_edit |= self.commit_text_edit();
                 focus_document = true;
+            }
+            if self.finish_multipoint(false) {
+                recorded_edit = true;
             }
             self.cancel_drag();
             self.selected = None;
@@ -468,6 +590,7 @@ impl AnnotationState {
         self.reader_mode_open = self.mode_open;
         self.history.break_coalesce();
         let _ = self.commit_text_edit();
+        let _ = self.finish_multipoint(false);
         self.cancel_drag();
         self.selected = None;
         if self.mode_open {
@@ -1109,8 +1232,11 @@ impl AnnotationState {
             AnnotationMessage::SelectTool(tool) => {
                 if tool.descriptor().is_ready() {
                     self.history.break_coalesce();
+                    if self.active_tool != tool && self.finish_multipoint(false) {
+                        effect.recorded_edit = true;
+                    }
                     if self.text_edit.is_some() {
-                        effect.recorded_edit = self.commit_text_edit();
+                        effect.recorded_edit |= self.commit_text_edit();
                         effect.focus_document = true;
                     }
                     self.cancel_drag();
@@ -1125,8 +1251,11 @@ impl AnnotationState {
                     let was_active = self.active_tool == tool;
 
                     self.history.break_coalesce();
+                    if !was_active && self.finish_multipoint(false) {
+                        effect.recorded_edit = true;
+                    }
                     if self.text_edit.is_some() {
-                        effect.recorded_edit = self.commit_text_edit();
+                        effect.recorded_edit |= self.commit_text_edit();
                         effect.focus_document = true;
                     }
                     self.cancel_drag();
@@ -1147,8 +1276,11 @@ impl AnnotationState {
             AnnotationMessage::ToggleVisible => {
                 self.history.break_coalesce();
                 if self.text_edit.is_some() {
-                    effect.recorded_edit = self.commit_text_edit();
+                    effect.recorded_edit |= self.commit_text_edit();
                     effect.focus_document = true;
+                }
+                if self.finish_multipoint(false) {
+                    effect.recorded_edit = true;
                 }
                 self.visible = !self.visible;
                 if !self.visible {
@@ -1278,6 +1410,10 @@ impl AnnotationState {
                 .or_insert_with(|| (tool.descriptor().default_style)());
             apply(preset);
             return false;
+        }
+
+        if let Some(draft) = &mut self.multipoint {
+            apply(&mut draft.style);
         }
 
         let tool_to_update = if self.active_tool.is_pointer() {

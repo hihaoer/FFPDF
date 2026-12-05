@@ -130,6 +130,58 @@ pub fn hit_annotation(
             }
             false
         }
+        Shape::Polygon { points, closed } => {
+            if points.is_empty() {
+                return false;
+            }
+            let vis_pts: Vec<VisPoint> = points.iter().map(|p| tf.norm_to_vis(*p)).collect();
+            if vis_pts.len() == 1 {
+                return point.distance(vis_pts[0]) <= tol;
+            }
+            for pair in vis_pts.windows(2) {
+                if point_to_segment_distance(point, pair[0], pair[1]) <= tol {
+                    return true;
+                }
+            }
+            if *closed && vis_pts.len() >= 3 {
+                if point_to_segment_distance(point, *vis_pts.last().unwrap(), vis_pts[0]) <= tol {
+                    return true;
+                }
+                if ann.style.fill_enabled && point_in_polygon(point, &vis_pts) {
+                    return true;
+                }
+            }
+            false
+        }
+        Shape::Curve { points, closed } => {
+            if points.is_empty() {
+                return false;
+            }
+            let raw_pts: Vec<iced::Point> = points
+                .iter()
+                .map(|p| {
+                    let v = tf.norm_to_vis(*p);
+                    iced::Point::new(v.x, v.y)
+                })
+                .collect();
+            if raw_pts.len() == 1 {
+                return point.distance(VisPoint::new(raw_pts[0].x, raw_pts[0].y)) <= tol;
+            }
+            let sampled = super::paths::sample_catmull_rom(&raw_pts, *closed, 12);
+            let vis_pts: Vec<VisPoint> = sampled
+                .into_iter()
+                .map(|p| VisPoint::new(p.x, p.y))
+                .collect();
+            for pair in vis_pts.windows(2) {
+                if point_to_segment_distance(point, pair[0], pair[1]) <= tol {
+                    return true;
+                }
+            }
+            if *closed && vis_pts.len() >= 3 && ann.style.fill_enabled {
+                return point_in_polygon(point, &vis_pts);
+            }
+            false
+        }
         Shape::Text { .. } | Shape::Bubble { .. } => {
             let pad = tf.px_to_vis(4.0);
             ann.visual_bounds(tf, page_points)
@@ -150,6 +202,29 @@ pub fn point_to_segment_distance(p: VisPoint, a: VisPoint, b: VisPoint) -> f32 {
     let t = (((p.x - a.x) * abx + (p.y - a.y) * aby) / len_sq).clamp(0.0, 1.0);
     let proj = VisPoint::new(a.x + t * abx, a.y + t * aby);
     p.distance(proj)
+}
+
+/// Standard even-odd ray-casting point-in-polygon test in visual page coordinates.
+fn point_in_polygon(p: VisPoint, poly: &[VisPoint]) -> bool {
+    let mut inside = false;
+    let n = poly.len();
+    if n < 3 {
+        return false;
+    }
+    let mut j = n - 1;
+    for i in 0..n {
+        let pi = poly[i];
+        let pj = poly[j];
+        let crosses = (pi.y > p.y) != (pj.y > p.y);
+        if crosses {
+            let x_int = pj.x + (p.y - pj.y) * (pi.x - pj.x) / (pi.y - pj.y);
+            if p.x < x_int {
+                inside = !inside;
+            }
+        }
+        j = i;
+    }
+    inside
 }
 
 #[cfg(test)]
