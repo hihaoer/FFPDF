@@ -3636,16 +3636,11 @@ fn unified_undo_timeline_stays_synced_with_coalesced_sliders_nudges_and_page_edi
         .annotation
         .pointer_drag(hit1.point_vis, hit1.view, PointerMods::default());
     assert!(app.tab.annotation.pointer_up().recorded_edit);
-    assert!(app.tab.annotation.selected().is_none());
+    assert!(app.tab.annotation.selected().is_some());
     app.record_annotation_undo();
     assert_eq!(app.tab.undo_timeline.len(), 1);
 
-    // Select the drawn rectangle before adjusting its stroke width and opacity sliders.
-    let _ = app.update(Message::Annotation(AnnotationMessage::SelectTool(
-        ToolId::Select,
-    )));
-    assert!(app.tab.annotation.pointer_down(hit0, false).consumed);
-    let _ = app.tab.annotation.pointer_up();
+    // Newly drawn rectangle stays selected immediately for live slider tweaking.
     assert!(app.tab.annotation.selected().is_some());
 
     // 2. Drag StrokeWidth slider across 8 ticks -> App::undo_timeline grows by only 1!
@@ -4215,7 +4210,7 @@ fn annotation_mode_image_drop_inserts_on_canvas_and_opens_outside_canvas() {
     });
     assert_eq!(app.document().unwrap().id, pdf_doc_id);
     assert_eq!(app.tab.annotation.total_count(), 1);
-    assert!(app.tab.annotation.selected().is_none());
+    assert!(app.tab.annotation.selected().is_some());
 
     // 2. Clipboard paste in Annotation Mode inserts image and text annotations with Undo.
     let (_, _, png) = crate::annotation::image_store::encode_rgba_image(&rgba).unwrap();
@@ -4228,7 +4223,7 @@ fn annotation_mode_image_drop_inserts_on_canvas_and_opens_outside_canvas() {
         "粘贴文本批注".to_string(),
     ));
     assert_eq!(app.tab.annotation.total_count(), 3);
-    assert!(app.tab.annotation.selected().is_none());
+    assert!(app.tab.annotation.selected().is_some());
     let _ = app.update(Message::Undo);
     assert_eq!(app.tab.annotation.total_count(), 2);
 

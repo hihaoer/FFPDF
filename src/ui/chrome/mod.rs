@@ -113,6 +113,7 @@ fn read_tools_width_at(
         width += TOOL_GAP + DIVIDER_WIDTH;
     }
 
+    width += TOOL_GAP + TOOL_SIZE; // Hand tool
     width += TOOL_GAP + TOOL_SIZE; // Annotate anchor
     width
 }

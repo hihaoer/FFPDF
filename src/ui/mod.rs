@@ -236,6 +236,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                     state: &app.tab.annotation,
                     order: &app.tab.viewer_order,
                     edits: app.tab.edits.current(),
+                    hand_tool: app.is_hand_mode(),
                 }),
                 Message::Viewer,
             ),

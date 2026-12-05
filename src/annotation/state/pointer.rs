@@ -328,6 +328,9 @@ impl AnnotationState {
         }
         self.history.break_coalesce();
         let tool = self.effective_tool(temp_select);
+        if tool.is_hand() {
+            return PointerDownOutcome::default();
+        }
         let paper = hit.view.paper_frame();
 
         // 0. VectorCraft `typewidget.rs`: clicking / double-clicking the Point↔Area
@@ -971,7 +974,7 @@ impl AnnotationState {
                     .entry(source)
                     .or_default()
                     .push(ann.clone());
-                self.selected = None;
+                self.selected = Some((source, id));
                 self.history.push(AnnotationCommand::Add { source, ann });
                 true
             }
@@ -1053,16 +1056,18 @@ impl AnnotationState {
                     false
                 } else {
                     let mut commands = Vec::with_capacity(previews.len());
+                    let mut last_added = None;
                     for (source, mut ann) in previews {
                         let id = self.allocate_id();
                         ann.id = id;
+                        last_added = Some((source, id));
                         self.annotations
                             .entry(source)
                             .or_default()
                             .push(ann.clone());
                         commands.push(AnnotationCommand::Add { source, ann });
                     }
-                    self.selected = None;
+                    self.selected = last_added;
                     let cmd = if commands.len() == 1 {
                         commands.pop().unwrap()
                     } else {
@@ -1416,6 +1421,7 @@ impl AnnotationState {
                     mouse::Interaction::Crosshair,
                     CustomCursor::OpenCrosshair,
                 )),
+                ToolId::Hand => Some(standard(mouse::Interaction::Grab)),
                 ToolId::Select | ToolId::Scale => None,
             }
         }

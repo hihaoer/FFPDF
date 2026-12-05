@@ -15,6 +15,7 @@ pub enum ToolId {
     #[default]
     Select,
     Scale,
+    Hand,
     Highlight,
     Freehand,
     Rect,
@@ -106,8 +107,8 @@ pub const TOOL_REGISTRY: &[ToolDescriptor] = &[
         id: ToolId::Select,
         group: ToolGroup::Pointer,
         icon: Icon::Select,
-        label_zh: "选择(双击显/隐属性)",
-        label_en: "Select (double-click to toggle properties)",
+        label_zh: "选择(单击显/隐属性)",
+        label_en: "Select (click to toggle properties)",
         shortcut: Some('v'),
         status: ToolStatus::Ready,
         capabilities: ToolCapabilities::NONE,
@@ -120,6 +121,17 @@ pub const TOOL_REGISTRY: &[ToolDescriptor] = &[
         label_zh: "缩放（同步缩放描边与字号）",
         label_en: "Scale (scales stroke & font)",
         shortcut: Some('s'),
+        status: ToolStatus::Ready,
+        capabilities: ToolCapabilities::NONE,
+        default_style: AnnotationStyle::default_shape,
+    },
+    ToolDescriptor {
+        id: ToolId::Hand,
+        group: ToolGroup::Pointer,
+        icon: Icon::Hand,
+        label_zh: "手形平移（拖动页面）",
+        label_en: "Hand tool (pan page)",
+        shortcut: Some('m'),
         status: ToolStatus::Ready,
         capabilities: ToolCapabilities::NONE,
         default_style: AnnotationStyle::default_shape,
@@ -283,6 +295,11 @@ impl ToolId {
     /// Returns `true` for pointer/selection tools (`Select` and `Scale`).
     pub const fn is_pointer(self) -> bool {
         matches!(self, Self::Select | Self::Scale)
+    }
+
+    /// Returns `true` for the Hand panning tool.
+    pub const fn is_hand(self) -> bool {
+        matches!(self, Self::Hand)
     }
 
     pub fn descriptor(self) -> &'static ToolDescriptor {

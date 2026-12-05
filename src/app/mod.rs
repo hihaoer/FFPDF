@@ -445,6 +445,36 @@ impl App {
         self.presentation.is_some()
     }
 
+    /// Whether left-button dragging on the reader canvas currently acts as a
+    /// pan-only Hand tool (disabling text selection, link clicks, and drawing).
+    pub(crate) fn is_hand_mode(&self) -> bool {
+        if self.presenting()
+            || self.tab.view_mode != ViewMode::Reader
+            || self.tab.crop.is_some()
+            || self.document().is_none()
+        {
+            return false;
+        }
+        if self.tab.annotation.mode_open {
+            self.tab.annotation.active_tool == ToolId::Hand
+                || (self.gesture.annotation_space_held
+                    && !self.tab.annotation.is_dragging()
+                    && !self.tab.annotation.is_text_editing())
+        } else {
+            self.tab.hand_tool
+        }
+    }
+
+    pub(super) fn sync_annotation_popover_motion(&mut self) {
+        if self.tab.annotation.mode_open {
+            if let Some(d) = self.tab.annotation.property_descriptor() {
+                self.tab.annotation.remember_popover_tool(d.id);
+            }
+            self.motion
+                .set_annotation_popover(self.tab.annotation.should_show_properties());
+        }
+    }
+
     pub(crate) fn sidebar_resizing(&self) -> bool {
         self.gesture.sidebar_resize_origin.is_some()
     }

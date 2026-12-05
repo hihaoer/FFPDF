@@ -214,6 +214,49 @@ fn middle_drag_pans_without_selecting_or_clicking_in_both_layouts() {
 }
 
 #[test]
+fn hand_tool_left_drag_pans_without_selecting_or_clicking() {
+    let mut v = viewer(10);
+    v.zoom_to(2.5, None);
+    let ann = AnnotationState::default();
+    let mut order = PageOrder::default();
+    order.reset(10);
+    let edits = EditState::identity(10);
+    let overlay = AnnotationOverlay {
+        state: &ann,
+        order: &order,
+        edits: &edits,
+        hand_tool: true,
+    };
+    let mut simulator = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(800.0, 600.0),
+        view_with_annotations(&v, Palette::DARK, None, Some(overlay), |i| i),
+    );
+    simulator.point_at(Point::new(300.0, 200.0));
+    simulator.simulate([
+        Event::Mouse(mouse::Event::ButtonPressed(Button::Left)),
+        Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(240.0, 130.0),
+        }),
+        Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
+        Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::new(100.0, 100.0),
+        }),
+    ]);
+    let messages: Vec<_> = simulator.into_messages().collect();
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [
+                Interaction::Panned { dx: 0.0, dy: 0.0 },
+                Interaction::Panned { dx: 60.0, dy: 70.0 },
+            ]
+        ),
+        "hand tool should only emit Panned and never Pressed/Clicked: {messages:?}"
+    );
+}
+
+#[test]
 fn focus_loss_stops_middle_drag_and_empty_view_does_not_pan() {
     for pages in [0, 30] {
         let v = viewer(pages);
@@ -2126,6 +2169,7 @@ fn offscreen_previous_page_annotations_do_not_corrupt_next_page_freehand_or_hand
             state: &ann,
             order: &order,
             edits: &edits,
+            hand_tool: false,
         };
 
         let mut ui = iced_test::Simulator::with_size(

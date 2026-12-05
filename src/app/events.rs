@@ -18,6 +18,7 @@ impl App {
                 }
                 trace::mark("opened received");
                 self.tab.opening = None;
+                self.tab.hand_tool = false;
                 self.tab.annotation.clear_document();
                 self.gesture.annotation_consumed_press = false;
                 self.gesture.annotation_space_held = false;

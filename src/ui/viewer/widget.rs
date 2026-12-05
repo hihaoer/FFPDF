@@ -70,6 +70,7 @@ pub struct AnnotationOverlay<'a> {
     pub state: &'a AnnotationState,
     pub order: &'a PageOrder,
     pub edits: &'a EditState,
+    pub hand_tool: bool,
 }
 
 #[cfg(test)]
@@ -121,6 +122,7 @@ enum Drag {
     },
     Pan {
         last: Point,
+        button: mouse::Button,
     },
 }
 
@@ -133,6 +135,10 @@ struct State {
 }
 
 impl<Message> View<'_, Message> {
+    fn hand_mode(&self) -> bool {
+        !self.viewer.presenting && self.annotations.is_some_and(|o| o.hand_tool)
+    }
+
     fn scroll_fraction(&self, thumb: Rectangle, y: f32, grab: f32) -> f32 {
         let track = self.viewer.viewport.height - 2.0 * SCROLLBAR_INSET - thumb.height;
 
@@ -294,7 +300,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 let Some(position) = cursor.position_over(bounds) else {
                     return;
                 };
-                state.drag = Drag::Pan { last: position };
+                state.drag = Drag::Pan {
+                    last: position,
+                    button: mouse::Button::Middle,
+                };
                 state.last_click = None;
                 crate::app::native_window::set_grabbing_cursor(true);
                 publish(Interaction::Panned { dx: 0.0, dy: 0.0 });
@@ -308,7 +317,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Middle))
-                if matches!(state.drag, Drag::Pan { .. }) =>
+                if matches!(
+                    state.drag,
+                    Drag::Pan {
+                        button: mouse::Button::Middle,
+                        ..
+                    }
+                ) =>
             {
                 state.drag = Drag::None;
                 crate::app::native_window::set_grabbing_cursor(false);
@@ -344,6 +359,19 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
 
                         state.drag = Drag::Scrollbar { grab };
                     }
+                    _ if self.hand_mode() => {
+                        if self.viewer.page_count() > 0
+                            && let Some(win_pos) = cursor.position_over(bounds)
+                        {
+                            state.drag = Drag::Pan {
+                                last: win_pos,
+                                button: mouse::Button::Left,
+                            };
+                            state.last_click = None;
+                            crate::app::native_window::set_grabbing_cursor(true);
+                            publish(Interaction::Panned { dx: 0.0, dy: 0.0 });
+                        }
+                    }
                     _ => {
                         let click =
                             click::Click::new(position, mouse::Button::Left, state.last_click);
@@ -370,7 +398,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => match &mut state.drag {
-                Drag::Pan { last } => {
+                Drag::Pan { last, .. } => {
                     publish(Interaction::Panned {
                         dx: last.x - position.x,
                         dy: last.y - position.y,
@@ -396,6 +424,20 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 }
                 Drag::None => {}
             },
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                if matches!(
+                    state.drag,
+                    Drag::Pan {
+                        button: mouse::Button::Left,
+                        ..
+                    }
+                ) =>
+            {
+                state.drag = Drag::None;
+                crate::app::native_window::set_grabbing_cursor(false);
+                shell.request_redraw();
+                shell.capture_event();
+            }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
                 if matches!(state.drag, Drag::Select { .. } | Drag::Scrollbar { .. }) =>
             {
@@ -453,6 +495,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
 
         if in_gutter {
             return mouse::Interaction::Idle;
+        }
+
+        if self.hand_mode() {
+            crate::app::native_window::request_tool_cursor(
+                crate::app::native_window::CustomCursor::None,
+            );
+            return mouse::Interaction::Grab;
         }
 
         if let Some(overlay) = self.annotations

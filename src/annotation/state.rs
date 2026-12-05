@@ -10,7 +10,6 @@ mod tests;
 pub use pointer::make_page_hit;
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
 
 use iced::Point;
 use iced::widget::text_editor;
@@ -33,9 +32,9 @@ use crate::engine::NormalizedCrop;
 pub enum AnnotationMessage {
     ToggleMode,
     SelectTool(ToolId),
-    /// Click coming from a vertical rail tool button: selects the tool, or
-    /// toggles the shared properties popover on a rapid double-click of an
-    /// active tool that has properties.
+    /// Click coming from a vertical rail tool button: selects the tool and expands
+    /// its properties popover, or toggles the popover collapsed/expanded when
+    /// clicking the already-active tool again.
     RailToolClicked(ToolId),
     ToggleVisible,
     SetColorFor {
@@ -112,8 +111,6 @@ pub struct AnnotationState {
     /// Session-only collapsed state of the floating properties popover, shared
     /// across all tools while annotation mode stays open and reset when exiting.
     pub properties_collapsed: bool,
-    /// Last rail tool button click timestamp for double-click detection.
-    last_tool_click: Option<(ToolId, Instant)>,
     /// Last tool that displayed a properties popover, retained briefly so the
     /// card can smoothly tuck into the rail even when switching to `ToolId::Select`.
     last_popover_tool: Option<ToolId>,
@@ -136,7 +133,6 @@ impl Default for AnnotationState {
             next_id: 1,
             reader_mode_open: false,
             properties_collapsed: false,
-            last_tool_click: None,
             last_popover_tool: None,
         }
     }
@@ -163,7 +159,6 @@ impl AnnotationState {
         self.mode_open = false;
         self.reader_mode_open = false;
         self.properties_collapsed = false;
-        self.last_tool_click = None;
         self.last_popover_tool = None;
         self.active_tool = ToolId::Select;
         self.next_id = 1;
@@ -422,8 +417,13 @@ impl AnnotationState {
             .or_else(|| self.last_popover_tool.map(ToolId::descriptor))
     }
 
+    /// Remembers the most recent property-bearing tool so the popover card can
+    /// smoothly tuck into the rail even when selection clears in `Select` mode.
+    pub fn remember_popover_tool(&mut self, tool: ToolId) {
+        self.last_popover_tool = Some(tool);
+    }
+
     /// Context-aware popover rule (3C).
-    #[allow(dead_code)]
     pub fn should_show_properties(&self) -> bool {
         self.mode_open && !self.properties_collapsed && self.active_tool_has_properties()
     }
@@ -434,7 +434,6 @@ impl AnnotationState {
         let mut focus_document = false;
         self.history.break_coalesce();
         self.mode_open = !self.mode_open;
-        self.last_tool_click = None;
         if self.mode_open {
             // Reset session-only collapsed state whenever re-entering annotation mode.
             self.properties_collapsed = false;
@@ -637,7 +636,7 @@ impl AnnotationState {
             .entry(source)
             .or_default()
             .push(ann.clone());
-        self.selected = None;
+        self.selected = Some((source, id));
         self.history.push(AnnotationCommand::Add { source, ann });
         true
     }
@@ -730,7 +729,7 @@ impl AnnotationState {
             .entry(source)
             .or_default()
             .push(ann.clone());
-        self.selected = None;
+        self.selected = Some((source, id));
         self.history.push(AnnotationCommand::Add { source, ann });
         true
     }
@@ -833,7 +832,7 @@ impl AnnotationState {
                     .entry(edit.source)
                     .or_default()
                     .push(ann.clone());
-                self.selected = None;
+                self.selected = Some((edit.source, id));
                 self.history.push(AnnotationCommand::Add {
                     source: edit.source,
                     ann,
@@ -860,18 +859,11 @@ impl AnnotationState {
                     if let Some(d) = self.property_descriptor() {
                         self.last_popover_tool = Some(d.id);
                     }
-                    self.last_tool_click = None;
                 }
             }
             AnnotationMessage::RailToolClicked(tool) => {
-                const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(450);
                 if tool.descriptor().is_ready() {
-                    let now = Instant::now();
                     let was_active = self.active_tool == tool;
-                    let is_double_click = was_active
-                        && self.last_tool_click.is_some_and(|(prev_tool, prev_at)| {
-                            prev_tool == tool && now.duration_since(prev_at) <= DOUBLE_CLICK_WINDOW
-                        });
 
                     self.history.break_coalesce();
                     if self.text_edit.is_some() {
@@ -884,11 +876,12 @@ impl AnnotationState {
                         self.last_popover_tool = Some(d.id);
                     }
 
-                    if is_double_click && self.active_tool_has_properties() {
-                        self.properties_collapsed = !self.properties_collapsed;
-                        self.last_tool_click = None;
-                    } else {
-                        self.last_tool_click = Some((tool, now));
+                    if was_active {
+                        if self.active_tool_has_properties() {
+                            self.properties_collapsed = !self.properties_collapsed;
+                        }
+                    } else if self.active_tool_has_properties() {
+                        self.properties_collapsed = false;
                     }
                 }
             }

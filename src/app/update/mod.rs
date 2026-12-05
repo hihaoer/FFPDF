@@ -24,6 +24,7 @@ impl App {
         let produced = self.drain();
         let task = self.handle(message);
 
+        self.sync_annotation_popover_motion();
         self.sync();
 
         let page = self.current_page();
@@ -158,6 +159,7 @@ impl App {
             Message::Annotation(annotation_message) => {
                 self.handle_annotation_message(annotation_message)
             }
+            Message::ToggleHandTool => self.handle_toggle_hand_tool(),
             Message::ToggleImmersive => {
                 self.handle_toggle_immersive();
                 Task::none()

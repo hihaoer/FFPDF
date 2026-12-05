@@ -372,15 +372,24 @@ pub(super) fn read_tools_at(
             .push(divider(palette));
     }
 
-    tools = tools.push(tool(
-        app,
-        ToolbarControl::Annotate,
-        Icon::Annotate,
-        lang.pick("标注模式", "Annotation mode"),
-        (doc.is_some() && mode == ViewMode::Reader)
-            .then_some(Message::Annotation(AnnotationMessage::ToggleMode)),
-        doc.is_some() && mode == ViewMode::Reader && app.tab.annotation.mode_open,
-    ));
+    tools = tools
+        .push(tool(
+            app,
+            ToolbarControl::Hand,
+            Icon::Hand,
+            lang.pick("手形工具  H", "Hand tool  H"),
+            (doc.is_some() && mode == ViewMode::Reader).then_some(Message::ToggleHandTool),
+            app.is_hand_mode(),
+        ))
+        .push(tool(
+            app,
+            ToolbarControl::Annotate,
+            Icon::Annotate,
+            lang.pick("标注模式", "Annotation mode"),
+            (doc.is_some() && mode == ViewMode::Reader)
+                .then_some(Message::Annotation(AnnotationMessage::ToggleMode)),
+            doc.is_some() && mode == ViewMode::Reader && app.tab.annotation.mode_open,
+        ));
 
     tools.width(Length::Shrink).into()
 }

@@ -73,6 +73,7 @@ pub(super) enum ShortcutAction {
     // Reader view
     CopySelection,
     ReaderSelectAll,
+    ToggleHandTool,
     ZoomStep(i8),
     ZoomReset,
     Fit(Fit),
@@ -119,6 +120,7 @@ impl ShortcutAction {
             Self::Fit(fit) => Some(Message::Fit(fit)),
             Self::NavigateBack => Some(Message::NavigateBack),
             Self::NavigateForward => Some(Message::NavigateForward),
+            Self::ToggleHandTool => Some(Message::ToggleHandTool),
             Self::SetView(mode) => Some(Message::SetView(mode)),
             Self::DeletePages => Some(Message::DeletePages),
             _ => None,
@@ -402,11 +404,14 @@ fn annotation_scope(ctx: ShortcutContext, key: &Key, modifiers: keyboard::Modifi
 }
 
 /// Scope 7: Standard Reader view shortcuts.
-fn reader_scope(_ctx: ShortcutContext, key: &Key, modifiers: keyboard::Modifiers) -> KeyOutcome {
+fn reader_scope(ctx: ShortcutContext, key: &Key, modifiers: keyboard::Modifiers) -> KeyOutcome {
     let command = modifiers.command();
     let action = match key.as_ref() {
         Key::Character("c") if command => ShortcutAction::CopySelection,
         Key::Character("a") if command => ShortcutAction::ReaderSelectAll,
+        Key::Character("h" | "H") if modifiers.is_empty() && !ctx.find_open => {
+            ShortcutAction::ToggleHandTool
+        }
         Key::Character("=" | "+") if command => ShortcutAction::ZoomStep(1),
         Key::Character("-") if command => ShortcutAction::ZoomStep(-1),
         Key::Character("0") if command => ShortcutAction::ZoomReset,

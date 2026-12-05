@@ -353,6 +353,25 @@ impl App {
         Task::none()
     }
 
+    pub(super) fn handle_toggle_hand_tool(&mut self) -> Task<Message> {
+        if self.presenting()
+            || self.tab.view_mode != ViewMode::Reader
+            || self.document().is_none()
+        {
+            return Task::none();
+        }
+        if self.tab.annotation.mode_open {
+            let next = if self.tab.annotation.active_tool == ToolId::Hand {
+                ToolId::Select
+            } else {
+                ToolId::Hand
+            };
+            return self.handle_annotation_message(AnnotationMessage::SelectTool(next));
+        }
+        self.tab.hand_tool = !self.tab.hand_tool;
+        Task::none()
+    }
+
     pub(super) fn handle_annotation_message(
         &mut self,
         annotation_message: AnnotationMessage,
@@ -431,7 +450,13 @@ impl App {
         }
 
         match self.tab.view_mode {
-            ViewMode::Reader => self.tab.viewer.clear_selection(),
+            ViewMode::Reader => {
+                if self.tab.hand_tool && !self.tab.annotation.mode_open {
+                    self.tab.hand_tool = false;
+                } else {
+                    self.tab.viewer.clear_selection();
+                }
+            }
             ViewMode::Organizer => self.tab.organizer.clear_selection(),
         }
         Task::none()
