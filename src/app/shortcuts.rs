@@ -19,6 +19,7 @@
 
 use iced::keyboard::{self, Key, key::Named};
 
+use crate::annotation::model::LayerAction;
 use crate::annotation::tool::{ToolId, tool_by_shortcut};
 use crate::app::ViewMode;
 use crate::ui::viewer::Fit;
@@ -67,6 +68,7 @@ pub(super) enum ShortcutAction {
     AnnotationSpaceDown,
     AnnotationSelectTool(ToolId),
     AnnotationDeleteSelected,
+    AnnotationReorder(LayerAction),
     AnnotationNudge { dx_px: f32, dy_px: f32 },
     AnnotationPaste,
 
@@ -368,6 +370,29 @@ fn annotation_scope(ctx: ShortcutContext, key: &Key, modifiers: keyboard::Modifi
     }
 
     if ctx.annotation_selected {
+        if modifiers.command() && !modifiers.shift() {
+            match key.as_ref() {
+                Key::Character("]") => {
+                    return KeyOutcome::Action(ShortcutAction::AnnotationReorder(
+                        if modifiers.alt() {
+                            LayerAction::BringToFront
+                        } else {
+                            LayerAction::BringForward
+                        },
+                    ));
+                }
+                Key::Character("[") => {
+                    return KeyOutcome::Action(ShortcutAction::AnnotationReorder(
+                        if modifiers.alt() {
+                            LayerAction::SendToBack
+                        } else {
+                            LayerAction::SendBackward
+                        },
+                    ));
+                }
+                _ => {}
+            }
+        }
         match key.as_ref() {
             Key::Named(Named::Delete | Named::Backspace) => {
                 return KeyOutcome::Action(ShortcutAction::AnnotationDeleteSelected);

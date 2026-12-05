@@ -137,6 +137,12 @@ impl AnnotationState {
                 original,
                 ..
             }
+            | ActiveDrag::DragControlPoint {
+                source,
+                id,
+                original,
+                ..
+            }
             | ActiveDrag::ResizeBubbleTail {
                 source,
                 id,
@@ -427,6 +433,67 @@ impl AnnotationState {
                     is_end: true,
                     scale_properties,
                 }),
+                SelectionHandle::ControlPoint(idx) => {
+                    if double_click {
+                        let mut updated = selected_ann.clone();
+                        let removed = match &mut updated.shape {
+                            Shape::Line { control_points, .. }
+                            | Shape::Arrow { control_points, .. }
+                                if idx < control_points.len() =>
+                            {
+                                control_points.remove(idx);
+                                true
+                            }
+                            _ => false,
+                        };
+                        if removed
+                            && let Some(list) = self.annotations.get_mut(&hit.source)
+                            && let Some(slot) = list.iter_mut().find(|a| a.id == sel_id)
+                        {
+                            *slot = updated.clone();
+                            self.history.push(AnnotationCommand::Replace {
+                                source: hit.source,
+                                before: selected_ann,
+                                after: updated,
+                            });
+                            return PointerDownOutcome {
+                                consumed: true,
+                                focus_text_input: false,
+                                recorded_edit: true,
+                            };
+                        }
+                        None
+                    } else {
+                        Some(ActiveDrag::DragControlPoint {
+                            source: hit.source,
+                            id: sel_id,
+                            original: selected_ann,
+                            index: idx,
+                        })
+                    }
+                }
+                SelectionHandle::CurveInsert(seg_idx) => {
+                    let norm = paper.vis_to_norm(hit.point_vis);
+                    let mut inserted_idx = seg_idx;
+                    if let Some(list) = self.annotations.get_mut(&hit.source)
+                        && let Some(slot) = list.iter_mut().find(|a| a.id == sel_id)
+                    {
+                        match &mut slot.shape {
+                            Shape::Line { control_points, .. }
+                            | Shape::Arrow { control_points, .. } => {
+                                inserted_idx = seg_idx.min(control_points.len());
+                                control_points.insert(inserted_idx, norm);
+                            }
+                            _ => {}
+                        }
+                    }
+                    Some(ActiveDrag::DragControlPoint {
+                        source: hit.source,
+                        id: sel_id,
+                        original: selected_ann,
+                        index: inserted_idx,
+                    })
+                }
                 SelectionHandle::Rotate(corner) => {
                     let center_vis = selected_ann
                         .visual_bounds(paper, paper.page_points)
@@ -940,6 +1007,27 @@ impl AnnotationState {
                     *slot = resized;
                 }
             }
+            ActiveDrag::DragControlPoint {
+                source,
+                id,
+                index,
+                ..
+            } => {
+                let norm = tf.vis_to_norm(point_vis);
+                if let Some(list) = self.annotations.get_mut(source)
+                    && let Some(slot) = list.iter_mut().find(|a| a.id == *id)
+                {
+                    match &mut slot.shape {
+                        Shape::Line { control_points, .. }
+                        | Shape::Arrow { control_points, .. }
+                            if *index < control_points.len() =>
+                        {
+                            control_points[*index] = norm;
+                        }
+                        _ => {}
+                    }
+                }
+            }
             ActiveDrag::ResizeBubbleTail {
                 source,
                 id,
@@ -1183,6 +1271,12 @@ impl AnnotationState {
                 original,
                 ..
             }
+            | ActiveDrag::DragControlPoint {
+                source,
+                id,
+                original,
+                ..
+            }
             | ActiveDrag::ResizeBubbleTail {
                 source,
                 id,
@@ -1319,6 +1413,9 @@ impl AnnotationState {
                 ActiveDrag::ResizeEndpoint { .. } => {
                     custom(mouse::Interaction::Crosshair, CustomCursor::OpenCrosshair)
                 }
+                ActiveDrag::DragControlPoint { .. } => {
+                    custom(mouse::Interaction::Grabbing, CustomCursor::Grabbing)
+                }
             });
         }
 
@@ -1358,7 +1455,9 @@ impl AnnotationState {
                             interaction: handle.cursor(),
                             custom: CustomCursor::OpenCrosshair,
                         },
-                        SelectionHandle::BubbleTail => standard(handle.cursor()),
+                        SelectionHandle::ControlPoint(_)
+                        | SelectionHandle::CurveInsert(_)
+                        | SelectionHandle::BubbleTail => standard(handle.cursor()),
                     });
                 }
                 if ((tool == ToolId::Text && matches!(ann.shape, Shape::Text { .. }))

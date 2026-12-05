@@ -18,13 +18,14 @@ use iced::{Color, Point, Rectangle, Size};
 use image::RgbImage;
 use resvg::tiny_skia::{
     self, FillRule, LineCap, LineJoin, Paint, Path as SkiaPath, PathBuilder, Pixmap, Stroke,
-    Transform,
+    StrokeDash, Transform,
 };
 
 use super::bubble::{BubbleMetrics, BubblePalette, BubbleTail, LaidOutItem, layout_bubble_cached};
 use super::geometry::{PaperFrame, VisPoint};
 use super::model::{
-    Annotation, Shape, TextKind, TextMarkupKind, layout_text_paragraphs, rgba_with_opacity,
+    Annotation, RectBorderStyle, Shape, StrokePattern, TextKind, TextMarkupKind,
+    layout_text_paragraphs, rgba_with_opacity,
 };
 use super::paths;
 
@@ -135,6 +136,9 @@ pub fn render_annotations_tight_pixmap(
                 f * 1.55 + 10.0
             }
             Shape::Arrow { .. } => (ann.style.stroke_width * 4.5).max(20.0),
+            Shape::Rect { .. } if ann.style.rect_border == RectBorderStyle::Wavy => {
+                ann.style.stroke_width * 0.75 + 10.0
+            }
             Shape::Text { .. } => 6.0,
             _ => ann.style.stroke_width * 0.75 + 4.0,
         };
@@ -281,6 +285,23 @@ fn draw_single_annotation(
     let fill_color = rgba_with_opacity(style.fill_color, style.opacity);
     let stroke_px = tf.stroke_px(style.stroke_width);
     let unit_px = tf.stroke_px(1.0);
+    let dash = paths::dash_segments(style.stroke_pattern, stroke_px, style.dash_scale);
+    let dash_cap = if style.stroke_pattern == StrokePattern::Dotted {
+        LineCap::Round
+    } else {
+        LineCap::Butt
+    };
+    let make_stroke = |width: f32, cap: LineCap, join: LineJoin, use_dash: bool| Stroke {
+        width,
+        line_cap: cap,
+        line_join: join,
+        dash: if use_dash {
+            dash.as_ref().and_then(|d| StrokeDash::new(d.clone(), 0.0))
+        } else {
+            None
+        },
+        ..Stroke::default()
+    };
     let xform = if let Some(center) = rot_center {
         Transform::from_translate(-ox, -oy).post_rotate_at(
             ann.rotation.to_degrees(),
@@ -348,15 +369,19 @@ fn draw_single_annotation(
             let p1 = tf.norm_to_screen(*b);
             let tl = Point::new(p0.x.min(p1.x), p0.y.min(p1.y));
             let size = Size::new((p1.x - p0.x).abs(), (p1.y - p0.y).abs());
+            let rect = Rectangle::new(tl, size);
             let radius = if style.corner_radius > 0.05 {
                 tf.stroke_px(style.corner_radius)
             } else {
                 0.0
             };
-            let path = if radius > 0.25 {
-                rounded_rect_skia_path(Rectangle::new(tl, size), radius)
+            let is_wavy = style.rect_border == RectBorderStyle::Wavy;
+            let path = if is_wavy {
+                paths::skia_path(|sink| paths::emit_wavy_rect(sink, rect, unit_px))
+            } else if radius > 0.25 {
+                rounded_rect_skia_path(rect, radius)
             } else {
-                rect_skia_path(Rectangle::new(tl, size))
+                rect_skia_path(rect)
             };
             if let Some(path) = path {
                 if style.fill_enabled {
@@ -369,15 +394,13 @@ fn draw_single_annotation(
                     );
                 }
                 if style.stroke_width > 0.05 {
-                    let stroke = Stroke {
-                        width: stroke_px,
-                        line_join: if radius > 0.25 {
-                            LineJoin::Round
-                        } else {
-                            LineJoin::Miter
-                        },
-                        ..Stroke::default()
+                    let cap = if is_wavy { LineCap::Round } else { dash_cap };
+                    let join = if is_wavy || radius > 0.25 {
+                        LineJoin::Round
+                    } else {
+                        LineJoin::Miter
                     };
+                    let stroke = make_stroke(stroke_px, cap, join, true);
                     pixmap.stroke_path(&path, &paint_for(stroke_color), &stroke, xform, None);
                 }
             }
@@ -403,58 +426,112 @@ fn draw_single_annotation(
                     );
                 }
                 if style.stroke_width > 0.05 {
-                    let stroke = Stroke {
-                        width: stroke_px,
-                        ..Stroke::default()
-                    };
+                    let stroke = make_stroke(stroke_px, dash_cap, LineJoin::Round, true);
                     pixmap.stroke_path(&path, &paint_for(stroke_color), &stroke, xform, None);
                 }
             }
         }
-        Shape::Line { start, end } => {
-            let p0 = tf.norm_to_screen(*start);
-            let p1 = tf.norm_to_screen(*end);
-            let mut pb = PathBuilder::new();
-            pb.move_to(p0.x, p0.y);
-            pb.line_to(p1.x, p1.y);
-            if let Some(path) = pb.finish() {
-                let stroke = Stroke {
-                    width: stroke_px,
-                    line_cap: LineCap::Round,
-                    ..Stroke::default()
+        Shape::Line {
+            start,
+            end,
+            control_points,
+        } => {
+            let mut pts = Vec::with_capacity(control_points.len() + 2);
+            pts.push(tf.norm_to_screen(*start));
+            pts.extend(control_points.iter().map(|p| tf.norm_to_screen(*p)));
+            pts.push(tf.norm_to_screen(*end));
+            let path = if control_points.is_empty() {
+                paths::skia_path(|sink| paths::emit_polyline(sink, &pts, false))
+            } else {
+                paths::skia_path(|sink| paths::emit_catmull_rom(sink, &pts, false))
+            };
+            if let Some(path) = path {
+                let cap = if dash.is_some() {
+                    dash_cap
+                } else {
+                    LineCap::Round
                 };
+                let stroke = make_stroke(stroke_px, cap, LineJoin::Round, true);
                 pixmap.stroke_path(&path, &paint_for(stroke_color), &stroke, xform, None);
             }
         }
-        Shape::Arrow { start, end } => {
-            let p0 = tf.norm_to_screen(*start);
-            let p1 = tf.norm_to_screen(*end);
-            let Some(arrow) = paths::compute_arrow(p0, p1, stroke_px, unit_px) else {
+        Shape::Arrow {
+            start,
+            end,
+            control_points,
+        } => {
+            let mut anchor_pts = Vec::with_capacity(control_points.len() + 2);
+            anchor_pts.push(tf.norm_to_screen(*start));
+            anchor_pts.extend(control_points.iter().map(|p| tf.norm_to_screen(*p)));
+            anchor_pts.push(tf.norm_to_screen(*end));
+
+            let sampled = if control_points.is_empty() {
+                anchor_pts.clone()
+            } else {
+                paths::sample_catmull_rom(&anchor_pts, false, 16)
+            };
+            let Some(tangents) = paths::polyline_end_tangents(&sampled) else {
                 return;
             };
-            let mut shaft = PathBuilder::new();
-            shaft.move_to(arrow.shaft_start.x, arrow.shaft_start.y);
-            shaft.line_to(arrow.shaft_end.x, arrow.shaft_end.y);
-            if let Some(path) = shaft.finish() {
-                let stroke = Stroke {
-                    width: stroke_px,
-                    line_cap: LineCap::Round,
-                    ..Stroke::default()
+            let start_metrics =
+                paths::endpoint_cap_metrics(style.start_cap, stroke_px, unit_px, tangents.total_len);
+            let end_metrics =
+                paths::endpoint_cap_metrics(style.end_cap, stroke_px, unit_px, tangents.total_len);
+            let trim_start = start_metrics.map_or(0.0, |m| m.shaft_trim);
+            let trim_end = end_metrics.map_or(0.0, |m| m.shaft_trim);
+
+            let paint = paint_for(stroke_color);
+            let shaft_pts = paths::trim_polyline_ends(&sampled, trim_start, trim_end);
+            if shaft_pts.len() >= 2
+                && let Some(path) =
+                    paths::skia_path(|sink| paths::emit_polyline(sink, &shaft_pts, false))
+            {
+                let cap = if dash.is_some() {
+                    dash_cap
+                } else {
+                    LineCap::Round
                 };
-                pixmap.stroke_path(&path, &paint_for(stroke_color), &stroke, xform, None);
+                let stroke = make_stroke(stroke_px, cap, LineJoin::Round, true);
+                pixmap.stroke_path(&path, &paint, &stroke, xform, None);
             }
-            let mut head = PathBuilder::new();
-            head.move_to(arrow.tip.x, arrow.tip.y);
-            head.line_to(arrow.left.x, arrow.left.y);
-            head.line_to(arrow.right.x, arrow.right.y);
-            head.close();
-            if let Some(path) = head.finish() {
-                pixmap.fill_path(
-                    &path,
-                    &paint_for(stroke_color),
-                    FillRule::Winding,
-                    xform,
-                    None,
+
+            let draw_cap = |pixmap: &mut Pixmap,
+                            tip: Point,
+                            dir: (f32, f32),
+                            cap_style: super::model::EndpointStyle,
+                            metrics: paths::EndpointCapMetrics| {
+                let Some(path) = paths::skia_path(|sink| {
+                    paths::emit_endpoint_cap(sink, tip, dir.0, dir.1, cap_style, metrics.head_len);
+                }) else {
+                    return;
+                };
+                match metrics.mode {
+                    paths::CapDrawMode::Filled => {
+                        pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
+                    }
+                    paths::CapDrawMode::Stroked => {
+                        let stroke =
+                            make_stroke(stroke_px, LineCap::Round, LineJoin::Round, false);
+                        pixmap.stroke_path(&path, &paint, &stroke, xform, None);
+                    }
+                }
+            };
+            if let Some(m) = start_metrics {
+                draw_cap(
+                    pixmap,
+                    anchor_pts[0],
+                    tangents.start_dir,
+                    style.start_cap,
+                    m,
+                );
+            }
+            if let Some(m) = end_metrics {
+                draw_cap(
+                    pixmap,
+                    *anchor_pts.last().unwrap(),
+                    tangents.end_dir,
+                    style.end_cap,
+                    m,
                 );
             }
         }

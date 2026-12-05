@@ -5,7 +5,7 @@ use iced::widget::{button, column, container, mouse_area, row, space, text};
 use iced::{Border, Center, Color, Element, Fill, Padding, Point, Rectangle, Size, Vector, border, mouse};
 
 use crate::annotation::geometry::NormPoint;
-use crate::annotation::model::{AnnotationId, PageSourceId};
+use crate::annotation::model::{AnnotationId, LayerAction, PageSourceId};
 use crate::app::{App, Message};
 use crate::ui::tactile;
 use crate::ui::theme::{self, Palette};
@@ -52,6 +52,7 @@ pub enum Action {
     Strikeout,
     AddOutline,
     SearchWeb,
+    ReorderAnnotation(LayerAction),
     DeleteAnnotation,
     Close,
 }
@@ -240,20 +241,52 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
             (*window_at, WIDTH + 12.0, 298.0, card)
         }
         ContextMenu::Annotation { window_at, .. } => {
-            const WIDTH: f32 = 176.0;
-            let items = column![row_action(
-                lang.pick("删除标注", "Delete Annotation"),
-                "Del",
-                Some(Action::DeleteAnnotation),
-                palette,
-            )]
+            const WIDTH: f32 = 212.0;
+            let rule = || {
+                container(space().height(1))
+                    .width(Fill)
+                    .style(move |_| theme::rule(palette))
+            };
+            let items = column![
+                row_action(
+                    lang.pick("置于顶层", "Bring to Front"),
+                    "Ctrl+Alt+]",
+                    Some(Action::ReorderAnnotation(LayerAction::BringToFront)),
+                    palette,
+                ),
+                row_action(
+                    lang.pick("上移一层", "Bring Forward"),
+                    "Ctrl+]",
+                    Some(Action::ReorderAnnotation(LayerAction::BringForward)),
+                    palette,
+                ),
+                row_action(
+                    lang.pick("下移一层", "Send Backward"),
+                    "Ctrl+[",
+                    Some(Action::ReorderAnnotation(LayerAction::SendBackward)),
+                    palette,
+                ),
+                row_action(
+                    lang.pick("置于底层", "Send to Back"),
+                    "Ctrl+Alt+[",
+                    Some(Action::ReorderAnnotation(LayerAction::SendToBack)),
+                    palette,
+                ),
+                rule(),
+                row_action(
+                    lang.pick("删除标注", "Delete Annotation"),
+                    "Del",
+                    Some(Action::DeleteAnnotation),
+                    palette,
+                ),
+            ]
             .spacing(2)
             .width(WIDTH);
             let card = container(items)
                 .padding(6)
                 .style(move |_| theme::popover(palette))
                 .into();
-            (*window_at, WIDTH + 12.0, 52.0, card)
+            (*window_at, WIDTH + 12.0, 178.0, card)
         }
     };
 

@@ -61,6 +61,77 @@ fn default_text_paragraph_spacing() -> f32 {
     DEFAULT_TEXT_PARAGRAPH_SPACING
 }
 
+fn default_dash_scale() -> f32 {
+    1.0
+}
+
+fn default_end_cap() -> EndpointStyle {
+    EndpointStyle::Triangle
+}
+
+/// Stroke dash pattern for geometric vector shapes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum StrokePattern {
+    #[default]
+    Solid,
+    Dashed,
+    LongDash,
+    Dotted,
+    DashDot,
+}
+
+impl StrokePattern {
+    pub const ALL: [Self; 5] = [
+        Self::Solid,
+        Self::Dashed,
+        Self::LongDash,
+        Self::Dotted,
+        Self::DashDot,
+    ];
+}
+
+/// Border style for `Shape::Rect`: standard (optionally rounded) or wavy frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RectBorderStyle {
+    #[default]
+    Normal,
+    Wavy,
+}
+
+/// PPT-style start/end cap style for `Shape::Arrow`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum EndpointStyle {
+    #[default]
+    None,
+    Triangle,
+    Stealth,
+    OpenArrow,
+    Circle,
+    Diamond,
+    Bar,
+}
+
+impl EndpointStyle {
+    pub const ALL: [Self; 7] = [
+        Self::None,
+        Self::Triangle,
+        Self::Stealth,
+        Self::OpenArrow,
+        Self::Circle,
+        Self::Diamond,
+        Self::Bar,
+    ];
+}
+
+/// Z-order layer rearrangement operations on the active page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerAction {
+    BringToFront,
+    BringForward,
+    SendBackward,
+    SendToBack,
+}
+
 /// Visual styling properties shared by annotation tools and created shapes.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AnnotationStyle {
@@ -85,6 +156,21 @@ pub struct AnnotationStyle {
     /// Corner radius (logical px at 100% zoom) for `Shape::Rect` (`0.0` = sharp corners).
     #[serde(default)]
     pub corner_radius: f32,
+    /// Dash pattern for vector shapes (`Rect`, `Ellipse`, `Line`, `Arrow`, etc.).
+    #[serde(default)]
+    pub stroke_pattern: StrokePattern,
+    /// Dash density scale multiplier (`0.5..=2.5`, default `1.0`).
+    #[serde(default = "default_dash_scale")]
+    pub dash_scale: f32,
+    /// Border mode for `Shape::Rect` (`Normal` or `Wavy`).
+    #[serde(default)]
+    pub rect_border: RectBorderStyle,
+    /// Start cap style for `Shape::Arrow` (`None` by default).
+    #[serde(default)]
+    pub start_cap: EndpointStyle,
+    /// End cap style for `Shape::Arrow` (`Triangle` by default, keeping old JSON files compatible).
+    #[serde(default = "default_end_cap")]
+    pub end_cap: EndpointStyle,
 }
 
 impl AnnotationStyle {
@@ -99,6 +185,19 @@ impl AnnotationStyle {
             line_height: DEFAULT_TEXT_LINE_HEIGHT,
             paragraph_spacing: DEFAULT_TEXT_PARAGRAPH_SPACING,
             corner_radius: 0.0,
+            stroke_pattern: StrokePattern::Solid,
+            dash_scale: 1.0,
+            rect_border: RectBorderStyle::Normal,
+            start_cap: EndpointStyle::None,
+            end_cap: EndpointStyle::Triangle,
+        }
+    }
+
+    pub fn default_arrow() -> Self {
+        Self {
+            start_cap: EndpointStyle::None,
+            end_cap: EndpointStyle::Triangle,
+            ..Self::default_shape()
         }
     }
 
@@ -113,6 +212,11 @@ impl AnnotationStyle {
             line_height: DEFAULT_TEXT_LINE_HEIGHT,
             paragraph_spacing: DEFAULT_TEXT_PARAGRAPH_SPACING,
             corner_radius: 0.0,
+            stroke_pattern: StrokePattern::Solid,
+            dash_scale: 1.0,
+            rect_border: RectBorderStyle::Normal,
+            start_cap: EndpointStyle::None,
+            end_cap: EndpointStyle::Triangle,
         }
     }
 
@@ -127,6 +231,11 @@ impl AnnotationStyle {
             line_height: DEFAULT_TEXT_LINE_HEIGHT,
             paragraph_spacing: DEFAULT_TEXT_PARAGRAPH_SPACING,
             corner_radius: 0.0,
+            stroke_pattern: StrokePattern::Solid,
+            dash_scale: 1.0,
+            rect_border: RectBorderStyle::Normal,
+            start_cap: EndpointStyle::None,
+            end_cap: EndpointStyle::Triangle,
         }
     }
 
@@ -141,6 +250,11 @@ impl AnnotationStyle {
             line_height: DEFAULT_TEXT_LINE_HEIGHT,
             paragraph_spacing: DEFAULT_TEXT_PARAGRAPH_SPACING,
             corner_radius: 0.0,
+            stroke_pattern: StrokePattern::Solid,
+            dash_scale: 1.0,
+            rect_border: RectBorderStyle::Normal,
+            start_cap: EndpointStyle::None,
+            end_cap: EndpointStyle::Triangle,
         }
     }
 
@@ -155,6 +269,11 @@ impl AnnotationStyle {
             line_height: DEFAULT_TEXT_LINE_HEIGHT,
             paragraph_spacing: DEFAULT_TEXT_PARAGRAPH_SPACING,
             corner_radius: 0.0,
+            stroke_pattern: StrokePattern::Solid,
+            dash_scale: 1.0,
+            rect_border: RectBorderStyle::Normal,
+            start_cap: EndpointStyle::None,
+            end_cap: EndpointStyle::Triangle,
         }
     }
 }
@@ -190,10 +309,20 @@ pub enum Shape {
     Rect { a: NormPoint, b: NormPoint },
     /// Axis-aligned ellipse inscribed in the box defined by (`a`, `b`).
     Ellipse { a: NormPoint, b: NormPoint },
-    /// Straight line segment from `start` to `end`.
-    Line { start: NormPoint, end: NormPoint },
-    /// Directional arrow from `start` to `end` (arrowhead at `end`).
-    Arrow { start: NormPoint, end: NormPoint },
+    /// Straight or anchor-curved line segment from `start` to `end`.
+    Line {
+        start: NormPoint,
+        end: NormPoint,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        control_points: Vec<NormPoint>,
+    },
+    /// Directional straight or anchor-curved arrow from `start` to `end`.
+    Arrow {
+        start: NormPoint,
+        end: NormPoint,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        control_points: Vec<NormPoint>,
+    },
     /// Line-aligned PDF text markup quads `(a, b)` in unrotated normalized space.
     Highlight {
         quads: Vec<(NormPoint, NormPoint)>,
@@ -417,8 +546,29 @@ impl Annotation {
             Shape::Rect { a, b } | Shape::Ellipse { a, b } | Shape::Image { a, b, .. } => {
                 VisRect::from_points(tf.norm_to_vis(*a), tf.norm_to_vis(*b))
             }
-            Shape::Line { start, end } | Shape::Arrow { start, end } => {
-                VisRect::from_points(tf.norm_to_vis(*start), tf.norm_to_vis(*end))
+            Shape::Line {
+                start,
+                end,
+                control_points,
+            }
+            | Shape::Arrow {
+                start,
+                end,
+                control_points,
+            } => {
+                let first = tf.norm_to_vis(*start);
+                let mut r = VisRect::new(first.x, first.y, first.x, first.y);
+                for pt in control_points
+                    .iter()
+                    .chain(std::iter::once(end))
+                    .map(|p| tf.norm_to_vis(*p))
+                {
+                    r.x0 = r.x0.min(pt.x);
+                    r.y0 = r.y0.min(pt.y);
+                    r.x1 = r.x1.max(pt.x);
+                    r.y1 = r.y1.max(pt.y);
+                }
+                r
             }
             Shape::Highlight { quads, .. } => {
                 let mut iter = quads
@@ -687,13 +837,23 @@ impl Annotation {
                 a: map(*a),
                 b: map(*b),
             },
-            Shape::Line { start, end } => Shape::Line {
+            Shape::Line {
+                start,
+                end,
+                control_points,
+            } => Shape::Line {
                 start: map(*start),
                 end: map(*end),
+                control_points: control_points.iter().map(|p| map(*p)).collect(),
             },
-            Shape::Arrow { start, end } => Shape::Arrow {
+            Shape::Arrow {
+                start,
+                end,
+                control_points,
+            } => Shape::Arrow {
                 start: map(*start),
                 end: map(*end),
+                control_points: control_points.iter().map(|p| map(*p)).collect(),
             },
             Shape::Highlight { quads, kind } => Shape::Highlight {
                 quads: quads.iter().map(|(a, b)| (map(*a), map(*b))).collect(),
@@ -764,13 +924,23 @@ impl Annotation {
                 a: map_pt(*a),
                 b: map_pt(*b),
             },
-            Shape::Line { start, end } => Shape::Line {
+            Shape::Line {
+                start,
+                end,
+                control_points,
+            } => Shape::Line {
                 start: map_pt(*start),
                 end: map_pt(*end),
+                control_points: control_points.iter().map(|p| map_pt(*p)).collect(),
             },
-            Shape::Arrow { start, end } => Shape::Arrow {
+            Shape::Arrow {
+                start,
+                end,
+                control_points,
+            } => Shape::Arrow {
                 start: map_pt(*start),
                 end: map_pt(*end),
+                control_points: control_points.iter().map(|p| map_pt(*p)).collect(),
             },
             Shape::Highlight { quads, kind } => Shape::Highlight {
                 quads: quads
@@ -953,13 +1123,23 @@ impl Annotation {
                     a: map_norm(*a),
                     b: map_norm(*b),
                 },
-                Shape::Line { start, end } => Shape::Line {
+                Shape::Line {
+                    start,
+                    end,
+                    control_points,
+                } => Shape::Line {
                     start: map_norm(*start),
                     end: map_norm(*end),
+                    control_points: control_points.iter().map(|p| map_norm(*p)).collect(),
                 },
-                Shape::Arrow { start, end } => Shape::Arrow {
+                Shape::Arrow {
+                    start,
+                    end,
+                    control_points,
+                } => Shape::Arrow {
                     start: map_norm(*start),
                     end: map_norm(*end),
+                    control_points: control_points.iter().map(|p| map_norm(*p)).collect(),
                 },
                 Shape::Highlight { quads, kind } => Shape::Highlight {
                     quads: quads
@@ -1144,6 +1324,7 @@ mod tests {
                 shape: Shape::Arrow {
                     start: NormPoint::new(0.15, 0.20),
                     end: NormPoint::new(0.65, 0.70),
+                    control_points: Vec::new(),
                 },
                 style: AnnotationStyle::default_shape(),
                 rotation: 0.0,

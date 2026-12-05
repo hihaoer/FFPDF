@@ -4,7 +4,7 @@
 //! Area Type box previews, and Illustrator-style selection bounding boxes, 8 handles,
 //! and VectorCraft's Point/Area Type conversion widget circle.
 
-use iced::widget::canvas::{Frame, LineCap, LineJoin, Path, Stroke, Text as CanvasText};
+use iced::widget::canvas::{Frame, LineCap, LineDash, LineJoin, Path, Stroke, Text as CanvasText};
 use iced::{Color, Point, Rectangle, Size};
 
 use super::bbox::Handle;
@@ -12,8 +12,8 @@ use super::bubble;
 use super::geometry::{PageView, PaperFrame, VisPoint};
 use super::interaction::{bubble_tail_info, live_bubble_edit_rect, type_widget_info};
 use super::model::{
-    Annotation, PageSourceId, Shape, TextKind, TextMarkupKind, layout_text_paragraphs,
-    rgba_with_opacity,
+    Annotation, PageSourceId, RectBorderStyle, Shape, TextKind, TextMarkupKind,
+    layout_text_paragraphs, rgba_with_opacity,
 };
 use super::paths;
 use super::state::AnnotationState;
@@ -361,12 +361,39 @@ fn draw_selection_overlay_local(
     let outline_stroke = Stroke::default().with_width(1.0).with_color(SELECTION_BLUE);
 
     match &ann.shape {
-        Shape::Line { start, end } | Shape::Arrow { start, end } => {
-            let p0 = tf.norm_to_screen(*start);
-            let p1 = tf.norm_to_screen(*end);
-            frame.stroke(&Path::line(p0, p1), outline_stroke);
-            draw_handle_square(frame, p0);
-            draw_handle_square(frame, p1);
+        Shape::Line {
+            start,
+            end,
+            control_points,
+        }
+        | Shape::Arrow {
+            start,
+            end,
+            control_points,
+        } => {
+            let mut pts = Vec::with_capacity(control_points.len() + 2);
+            pts.push(tf.norm_to_screen(*start));
+            pts.extend(control_points.iter().map(|p| tf.norm_to_screen(*p)));
+            pts.push(tf.norm_to_screen(*end));
+
+            if control_points.is_empty() {
+                frame.stroke(&Path::line(pts[0], pts[1]), outline_stroke);
+            } else {
+                let curve = paths::canvas_path(|sink| paths::emit_catmull_rom(sink, &pts, false));
+                frame.stroke(&curve, outline_stroke);
+            }
+
+            // Virtual `+` midpoint handles along each segment for adding curve anchors.
+            for mid in paths::catmull_rom_segment_midpoints(&pts, false) {
+                draw_insert_anchor_handle(frame, mid);
+            }
+            // Existing interior curve control points.
+            for &cp in &pts[1..pts.len() - 1] {
+                draw_control_point_handle(frame, cp);
+            }
+            // Start & end endpoint squares.
+            draw_handle_square(frame, pts[0]);
+            draw_handle_square(frame, *pts.last().unwrap());
         }
         Shape::Rect { .. }
         | Shape::Ellipse { .. }
@@ -484,6 +511,67 @@ fn draw_handle_square(frame: &mut Frame, center: Point) {
     );
 }
 
+fn draw_control_point_handle(frame: &mut Frame, center: Point) {
+    let circle = Path::circle(center, 4.5);
+    frame.fill(&circle, SELECTION_BLUE);
+    frame.stroke(
+        &circle,
+        Stroke::default().with_width(1.4).with_color(Color::WHITE),
+    );
+}
+
+fn draw_insert_anchor_handle(frame: &mut Frame, center: Point) {
+    let circle = Path::circle(center, 5.2);
+    frame.fill(
+        &circle,
+        Color {
+            a: 0.88,
+            ..Color::WHITE
+        },
+    );
+    frame.stroke(
+        &circle,
+        Stroke::default()
+            .with_width(1.1)
+            .with_color(Color {
+                a: 0.72,
+                ..SELECTION_BLUE
+            }),
+    );
+    let r = 2.6;
+    let plus = Path::new(|b| {
+        b.move_to(Point::new(center.x - r, center.y));
+        b.line_to(Point::new(center.x + r, center.y));
+        b.move_to(Point::new(center.x, center.y - r));
+        b.line_to(Point::new(center.x, center.y + r));
+    });
+    frame.stroke(
+        &plus,
+        Stroke::default().with_width(1.2).with_color(SELECTION_BLUE),
+    );
+}
+
+fn styled_stroke<'a>(
+    width: f32,
+    color: Color,
+    cap: LineCap,
+    join: LineJoin,
+    dash: Option<&'a [f32]>,
+) -> Stroke<'a> {
+    let mut stroke = Stroke::default()
+        .with_width(width)
+        .with_color(color)
+        .with_line_cap(cap)
+        .with_line_join(join);
+    if let Some(segments) = dash {
+        stroke.line_dash = LineDash {
+            segments,
+            offset: 0,
+        };
+    }
+    stroke
+}
+
 fn draw_annotation(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
     if ann.rotation.abs() > 1e-5 && ann.supports_rotation() {
         let center = tf.vis_to_screen(ann.visual_bounds(tf, tf.page_points).center());
@@ -505,6 +593,13 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
     let fill_color = rgba_with_opacity(style.fill_color, style.opacity);
     let stroke_px = tf.stroke_px(style.stroke_width);
     let unit_px = tf.stroke_px(1.0);
+    let dash = paths::dash_segments(style.stroke_pattern, stroke_px, style.dash_scale);
+    let dash_slice = dash.as_deref();
+    let dash_cap = if style.stroke_pattern == super::model::StrokePattern::Dotted {
+        LineCap::Round
+    } else {
+        LineCap::Butt
+    };
 
     match &ann.shape {
         Shape::Rect { a, b } => {
@@ -512,23 +607,32 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
             let p1 = tf.norm_to_screen(*b);
             let tl = Point::new(p0.x.min(p1.x), p0.y.min(p1.y));
             let size = Size::new((p1.x - p0.x).abs(), (p1.y - p0.y).abs());
+            let rect = Rectangle::new(tl, size);
             let radius = if style.corner_radius > 0.05 {
                 tf.stroke_px(style.corner_radius)
             } else {
                 0.0
             };
-            if radius > 0.25 {
-                let path = rounded_rect_path(Rectangle::new(tl, size), radius);
+            if style.rect_border == RectBorderStyle::Wavy {
+                let path = paths::canvas_path(|sink| paths::emit_wavy_rect(sink, rect, unit_px));
                 if style.fill_enabled {
                     frame.fill(&path, fill_color);
                 }
                 if style.stroke_width > 0.05 {
                     frame.stroke(
                         &path,
-                        Stroke::default()
-                            .with_width(stroke_px)
-                            .with_color(stroke_color)
-                            .with_line_join(LineJoin::Round),
+                        styled_stroke(stroke_px, stroke_color, LineCap::Round, LineJoin::Round, dash_slice),
+                    );
+                }
+            } else if radius > 0.25 {
+                let path = rounded_rect_path(rect, radius);
+                if style.fill_enabled {
+                    frame.fill(&path, fill_color);
+                }
+                if style.stroke_width > 0.05 {
+                    frame.stroke(
+                        &path,
+                        styled_stroke(stroke_px, stroke_color, dash_cap, LineJoin::Round, dash_slice),
                     );
                 }
             } else {
@@ -538,10 +642,7 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
                 if style.stroke_width > 0.05 {
                     frame.stroke(
                         &Path::rectangle(tl, size),
-                        Stroke::default()
-                            .with_width(stroke_px)
-                            .with_color(stroke_color)
-                            .with_line_join(LineJoin::Miter),
+                        styled_stroke(stroke_px, stroke_color, dash_cap, LineJoin::Miter, dash_slice),
                     );
                 }
             }
@@ -578,45 +679,106 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
             if style.stroke_width > 0.05 {
                 frame.stroke(
                     &path,
-                    Stroke::default()
-                        .with_width(stroke_px)
-                        .with_color(stroke_color),
+                    styled_stroke(stroke_px, stroke_color, dash_cap, LineJoin::Round, dash_slice),
                 );
             }
         }
-        Shape::Line { start, end } => {
-            let p0 = tf.norm_to_screen(*start);
-            let p1 = tf.norm_to_screen(*end);
+        Shape::Line {
+            start,
+            end,
+            control_points,
+        } => {
+            let mut pts = Vec::with_capacity(control_points.len() + 2);
+            pts.push(tf.norm_to_screen(*start));
+            pts.extend(control_points.iter().map(|p| tf.norm_to_screen(*p)));
+            pts.push(tf.norm_to_screen(*end));
+            let path = if control_points.is_empty() {
+                Path::line(pts[0], pts[1])
+            } else {
+                paths::canvas_path(|sink| paths::emit_catmull_rom(sink, &pts, false))
+            };
+            let cap = if dash_slice.is_some() {
+                dash_cap
+            } else {
+                LineCap::Round
+            };
             frame.stroke(
-                &Path::line(p0, p1),
-                Stroke::default()
-                    .with_width(stroke_px)
-                    .with_color(stroke_color)
-                    .with_line_cap(LineCap::Round),
+                &path,
+                styled_stroke(stroke_px, stroke_color, cap, LineJoin::Round, dash_slice),
             );
         }
-        Shape::Arrow { start, end } => {
-            let p0 = tf.norm_to_screen(*start);
-            let p1 = tf.norm_to_screen(*end);
-            let Some(arrow) = paths::compute_arrow(p0, p1, stroke_px, unit_px) else {
+        Shape::Arrow {
+            start,
+            end,
+            control_points,
+        } => {
+            let mut anchor_pts = Vec::with_capacity(control_points.len() + 2);
+            anchor_pts.push(tf.norm_to_screen(*start));
+            anchor_pts.extend(control_points.iter().map(|p| tf.norm_to_screen(*p)));
+            anchor_pts.push(tf.norm_to_screen(*end));
+
+            let sampled = if control_points.is_empty() {
+                anchor_pts.clone()
+            } else {
+                paths::sample_catmull_rom(&anchor_pts, false, 16)
+            };
+            let Some(tangents) = paths::polyline_end_tangents(&sampled) else {
                 return;
             };
+            let start_metrics =
+                paths::endpoint_cap_metrics(style.start_cap, stroke_px, unit_px, tangents.total_len);
+            let end_metrics =
+                paths::endpoint_cap_metrics(style.end_cap, stroke_px, unit_px, tangents.total_len);
+            let trim_start = start_metrics.map_or(0.0, |m| m.shaft_trim);
+            let trim_end = end_metrics.map_or(0.0, |m| m.shaft_trim);
 
-            frame.stroke(
-                &Path::line(arrow.shaft_start, arrow.shaft_end),
-                Stroke::default()
-                    .with_width(stroke_px)
-                    .with_color(stroke_color)
-                    .with_line_cap(LineCap::Round),
-            );
+            let shaft_pts = paths::trim_polyline_ends(&sampled, trim_start, trim_end);
+            if shaft_pts.len() >= 2 {
+                let shaft_path =
+                    paths::canvas_path(|sink| paths::emit_polyline(sink, &shaft_pts, false));
+                let cap = if dash_slice.is_some() {
+                    dash_cap
+                } else {
+                    LineCap::Round
+                };
+                frame.stroke(
+                    &shaft_path,
+                    styled_stroke(stroke_px, stroke_color, cap, LineJoin::Round, dash_slice),
+                );
+            }
 
-            let head = Path::new(|b| {
-                b.move_to(arrow.tip);
-                b.line_to(arrow.left);
-                b.line_to(arrow.right);
-                b.close();
-            });
-            frame.fill(&head, stroke_color);
+            let draw_cap = |frame: &mut Frame,
+                            tip: Point,
+                            dir: (f32, f32),
+                            cap_style: super::model::EndpointStyle,
+                            metrics: paths::EndpointCapMetrics| {
+                let cap_path = paths::canvas_path(|sink| {
+                    paths::emit_endpoint_cap(sink, tip, dir.0, dir.1, cap_style, metrics.head_len);
+                });
+                match metrics.mode {
+                    paths::CapDrawMode::Filled => frame.fill(&cap_path, stroke_color),
+                    paths::CapDrawMode::Stroked => frame.stroke(
+                        &cap_path,
+                        Stroke::default()
+                            .with_width(stroke_px)
+                            .with_color(stroke_color)
+                            .with_line_cap(LineCap::Round)
+                            .with_line_join(LineJoin::Round),
+                    ),
+                }
+            };
+            if let Some(m) = start_metrics {
+                draw_cap(frame, anchor_pts[0], tangents.start_dir, style.start_cap, m);
+            }
+            if let Some(m) = end_metrics {
+                draw_cap(
+                    frame,
+                    *anchor_pts.last().unwrap(),
+                    tangents.end_dir,
+                    style.end_cap,
+                    m,
+                );
+            }
         }
         Shape::Highlight { quads, kind } => {
             for (a, b) in quads {

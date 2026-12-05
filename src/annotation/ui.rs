@@ -4,10 +4,14 @@
 //! [`ToolCapabilities`], keeping future tool additions localized to `tool.rs`.
 
 use iced::keyboard;
+use iced::widget::canvas::{self, Frame, Geometry, LineCap, LineDash, LineJoin, Path, Stroke};
 use iced::widget::{
     button, column, container, mouse_area, row, slider, space, text, text_editor, tooltip,
 };
-use iced::{Border, Center, Color, Element, Fill, Length, Padding, Size, Vector, border};
+use iced::{
+    Border, Center, Color, Element, Fill, Length, Padding, Point, Rectangle, Size, Vector, border,
+    mouse,
+};
 
 use crate::app::{App, Message, ViewMode};
 use crate::ui::icon::Icon;
@@ -16,7 +20,10 @@ use crate::ui::theme::{self, Palette};
 use super::bubble::BubblePalette;
 use super::color::{self, ColorTarget, rgba_to_color, rgba_with_opacity};
 use super::interaction::TextEditTarget;
-use super::model::measure_text_px;
+use super::model::{
+    EndpointStyle, LayerAction, RectBorderStyle, StrokePattern, measure_text_px,
+};
+use super::paths;
 use super::state::{AnnotationMessage, AnnotationState};
 use super::tool::{TOOL_REGISTRY, ToolCapabilities, ToolDescriptor, ToolId};
 
@@ -24,7 +31,7 @@ const RAIL_WIDTH: f32 = 44.0;
 const RAIL_PAD_X: f32 = 6.0;
 const RAIL_PAD_Y: f32 = 7.0;
 const TOOL_BUTTON_SIZE: f32 = 32.0;
-const POPOVER_WIDTH: f32 = 204.0;
+const POPOVER_WIDTH: f32 = 220.0;
 const POPOVER_GAP: f32 = 10.0;
 const SHADOW_CLEARANCE: f32 = 28.0;
 
@@ -409,6 +416,10 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
 
     let mut content = column![header].spacing(10).width(Fill);
 
+    if capabilities.rect_border {
+        content = content.push(rect_border_picker(palette, lang, style.rect_border));
+    }
+
     if capabilities.color {
         content = content.push(color::swatch_picker(
             palette,
@@ -441,7 +452,34 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
         ));
     }
 
-    if let Some((min, max)) = capabilities.corner_radius {
+    if capabilities.stroke_pattern {
+        content = content.push(stroke_pattern_picker(palette, lang, style.stroke_pattern));
+        if style.stroke_pattern != StrokePattern::Solid {
+            let density_text = format!("{:.1}×", style.dash_scale);
+            content = content.push(property_slider(
+                palette,
+                lang.pick("虚线疏密", "Dash spacing"),
+                density_text,
+                0.5..=2.5,
+                style.dash_scale.clamp(0.5, 2.5),
+                0.1,
+                |v| Message::Annotation(AnnotationMessage::SetDashScale(v)),
+            ));
+        }
+    }
+
+    if capabilities.endpoints {
+        content = content.push(arrow_endpoints_picker(
+            palette,
+            lang,
+            style.start_cap,
+            style.end_cap,
+        ));
+    }
+
+    if let Some((min, max)) = capabilities.corner_radius
+        && style.rect_border == RectBorderStyle::Normal
+    {
         let value_text = format!("{:.0} px", style.corner_radius);
         content = content.push(property_slider(
             palette,
@@ -515,6 +553,12 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
         );
     }
 
+    if let Some((layer_pos, total_layers)) = app.tab.annotation.selected_layer_info()
+        && total_layers > 1
+    {
+        content = content.push(layer_order_bar(palette, lang, layer_pos, total_layers));
+    }
+
     let card = crate::ui::surface::glass(crate::ui::surface::SurfaceKind::Card, palette, content)
         .width(POPOVER_WIDTH)
         .padding([12, 14]);
@@ -555,6 +599,353 @@ fn rail_divider(palette: Palette) -> Element<'static, Message> {
     )
     .padding([3, 0])
     .into()
+}
+
+fn rect_border_picker(
+    palette: Palette,
+    lang: crate::i18n::Language,
+    current: RectBorderStyle,
+) -> Element<'static, Message> {
+    let seg_btn = |label: &'static str, style_opt: RectBorderStyle| {
+        let active = current == style_opt;
+        let color = if active {
+            palette.on_accent
+        } else {
+            palette.muted
+        };
+        button(
+            container(text(label).size(11.5).color(color))
+                .width(Fill)
+                .center_y(24.0)
+                .align_x(Center),
+        )
+        .width(Fill)
+        .height(24.0)
+        .padding(0)
+        .on_press(Message::Annotation(AnnotationMessage::SetRectBorder(
+            style_opt,
+        )))
+        .style(move |_, status| theme::ghost_button(palette, status, active))
+    };
+
+    container(
+        row![
+            seg_btn(lang.pick("矩形框", "Rectangle"), RectBorderStyle::Normal),
+            seg_btn(lang.pick("波浪框", "Wavy"), RectBorderStyle::Wavy),
+        ]
+        .spacing(4)
+        .width(Fill),
+    )
+    .padding(3)
+    .width(Fill)
+    .style(move |_| container::Style {
+        background: Some(palette.raised.into()),
+        border: border::rounded(8.0),
+        ..container::Style::default()
+    })
+    .into()
+}
+
+fn stroke_pattern_picker(
+    palette: Palette,
+    lang: crate::i18n::Language,
+    current: StrokePattern,
+) -> Element<'static, Message> {
+    let mut buttons = row![].spacing(3).width(Fill);
+    for pattern in StrokePattern::ALL {
+        let active = current == pattern;
+        let tip = match pattern {
+            StrokePattern::Solid => lang.pick("实线", "Solid"),
+            StrokePattern::Dashed => lang.pick("虚线", "Dashed"),
+            StrokePattern::LongDash => lang.pick("长虚线", "Long dash"),
+            StrokePattern::Dotted => lang.pick("点线", "Dotted"),
+            StrokePattern::DashDot => lang.pick("点划线", "Dash-dot"),
+        };
+        let fg = if active {
+            palette.on_accent
+        } else {
+            palette.text
+        };
+        let btn = button(
+            canvas::Canvas::new(PatternSwatch { pattern, color: fg })
+                .width(Fill)
+                .height(16),
+        )
+        .width(Fill)
+        .height(24)
+        .padding([3, 4])
+        .on_press(Message::Annotation(AnnotationMessage::SetStrokePattern(
+            pattern,
+        )))
+        .style(move |_, status| theme::ghost_button(palette, status, active));
+        buttons = buttons.push(crate::ui::tip(palette, btn, tip, tooltip::Position::Top));
+    }
+
+    column![
+        text(lang.pick("线型", "Line style"))
+            .size(11)
+            .color(palette.muted),
+        buttons,
+    ]
+    .spacing(4)
+    .width(Fill)
+    .into()
+}
+
+fn arrow_endpoints_picker(
+    palette: Palette,
+    lang: crate::i18n::Language,
+    start_cap: EndpointStyle,
+    end_cap: EndpointStyle,
+) -> Element<'static, Message> {
+    let cap_row = |label: &'static str, current: EndpointStyle, is_end: bool| {
+        let mut dots = row![].spacing(2).width(Fill);
+        for cap in EndpointStyle::ALL {
+            let active = current == cap;
+            let fg = if active {
+                palette.on_accent
+            } else {
+                palette.text
+            };
+            let tip = match cap {
+                EndpointStyle::None => lang.pick("无", "None"),
+                EndpointStyle::Triangle => lang.pick("实心三角", "Triangle"),
+                EndpointStyle::Stealth => lang.pick("燕尾箭头", "Stealth"),
+                EndpointStyle::OpenArrow => lang.pick("开放箭头", "Open arrow"),
+                EndpointStyle::Circle => lang.pick("圆点", "Circle"),
+                EndpointStyle::Diamond => lang.pick("菱形", "Diamond"),
+                EndpointStyle::Bar => lang.pick("短杠", "Bar"),
+            };
+            let msg = if is_end {
+                AnnotationMessage::SetEndCap(cap)
+            } else {
+                AnnotationMessage::SetStartCap(cap)
+            };
+            let btn = button(
+                canvas::Canvas::new(CapSwatch {
+                    cap,
+                    is_end,
+                    color: fg,
+                })
+                .width(Fill)
+                .height(14),
+            )
+            .width(Fill)
+            .height(22)
+            .padding([3, 2])
+            .on_press(Message::Annotation(msg))
+            .style(move |_, status| theme::ghost_button(palette, status, active));
+            dots = dots.push(crate::ui::tip(palette, btn, tip, tooltip::Position::Top));
+        }
+        column![text(label).size(10.5).color(palette.faint), dots]
+            .spacing(3)
+            .width(Fill)
+    };
+
+    let swap_btn = crate::ui::tip(
+        palette,
+        button(text("⇄").size(12).color(palette.muted))
+            .padding([1, 6])
+            .on_press(Message::Annotation(AnnotationMessage::SwapArrowCaps))
+            .style(move |_, status| theme::ghost_button(palette, status, false)),
+        lang.pick("互换首尾样式", "Swap start & end"),
+        tooltip::Position::Top,
+    );
+
+    column![
+        row![
+            text(lang.pick("首尾样式", "Endpoints"))
+                .size(11)
+                .color(palette.muted),
+            space().width(Fill),
+            swap_btn,
+        ]
+        .align_y(Center),
+        cap_row(lang.pick("起点", "Start"), start_cap, false),
+        cap_row(lang.pick("终点", "End"), end_cap, true),
+    ]
+    .spacing(5)
+    .width(Fill)
+    .into()
+}
+
+fn layer_order_bar(
+    palette: Palette,
+    lang: crate::i18n::Language,
+    pos: usize,
+    total: usize,
+) -> Element<'static, Message> {
+    let can_up = pos < total;
+    let can_down = pos > 1;
+    let layer_btn = |label: &'static str, tip: &'static str, action: LayerAction, enabled: bool| {
+        let color = if enabled { palette.text } else { palette.faint };
+        let btn = button(
+            container(text(label).size(11).color(color))
+                .width(Fill)
+                .center_y(22.0)
+                .align_x(Center),
+        )
+        .width(Fill)
+        .height(22)
+        .padding(0)
+        .on_press_maybe(
+            enabled.then_some(Message::Annotation(AnnotationMessage::ReorderSelected(
+                action,
+            ))),
+        )
+        .style(move |_, status| theme::ghost_button(palette, status, false));
+        crate::ui::tip(palette, btn, tip, tooltip::Position::Top)
+    };
+
+    column![
+        row![
+            Icon::Layers.view(12.0, palette.muted),
+            text(lang.pick("图层", "Layer"))
+                .size(11)
+                .color(palette.muted),
+            space().width(Fill),
+            text(format!("{pos}/{total}"))
+                .size(11)
+                .color(palette.faint),
+        ]
+        .spacing(4)
+        .align_y(Center),
+        row![
+            layer_btn(
+                lang.pick("置顶", "Top"),
+                lang.pick("置于顶层  Ctrl+Alt+]", "Bring to Front  Ctrl+Alt+]"),
+                LayerAction::BringToFront,
+                can_up,
+            ),
+            layer_btn(
+                lang.pick("上移", "Up"),
+                lang.pick("上移一层  Ctrl+]", "Bring Forward  Ctrl+]"),
+                LayerAction::BringForward,
+                can_up,
+            ),
+            layer_btn(
+                lang.pick("下移", "Down"),
+                lang.pick("下移一层  Ctrl+[", "Send Backward  Ctrl+["),
+                LayerAction::SendBackward,
+                can_down,
+            ),
+            layer_btn(
+                lang.pick("置底", "Bot"),
+                lang.pick("置于底层  Ctrl+Alt+[", "Send to Back  Ctrl+Alt+["),
+                LayerAction::SendToBack,
+                can_down,
+            ),
+        ]
+        .spacing(3)
+        .width(Fill),
+    ]
+    .spacing(4)
+    .width(Fill)
+    .into()
+}
+
+struct PatternSwatch {
+    pattern: StrokePattern,
+    color: Color,
+}
+
+impl canvas::Program<Message> for PatternSwatch {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let y = bounds.height * 0.5;
+        let path = Path::line(Point::new(2.0, y), Point::new(bounds.width - 2.0, y));
+        let dash = paths::dash_segments(self.pattern, 1.8, 0.85);
+        let cap = if self.pattern == StrokePattern::Dotted {
+            LineCap::Round
+        } else {
+            LineCap::Butt
+        };
+        let mut stroke = Stroke::default()
+            .with_width(1.8)
+            .with_color(self.color)
+            .with_line_cap(cap);
+        if let Some(segments) = dash.as_deref() {
+            stroke.line_dash = LineDash {
+                segments,
+                offset: 0,
+            };
+        }
+        frame.stroke(&path, stroke);
+        vec![frame.into_geometry()]
+    }
+}
+
+struct CapSwatch {
+    cap: EndpointStyle,
+    is_end: bool,
+    color: Color,
+}
+
+impl canvas::Program<Message> for CapSwatch {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let y = bounds.height * 0.5;
+        let x0 = 2.5_f32;
+        let x1 = (bounds.width - 2.5).max(x0 + 2.0);
+        let head_len = 7.5_f32.min((x1 - x0) * 0.65);
+
+        let (tip, dir_x, shaft_a, shaft_b) = if self.is_end {
+            let trim = paths::endpoint_cap_metrics(self.cap, 1.5, 0.6, x1 - x0)
+                .map_or(0.0, |m| m.shaft_trim.min((x1 - x0) * 0.55));
+            (Point::new(x1, y), 1.0_f32, Point::new(x0, y), Point::new(x1 - trim, y))
+        } else {
+            let trim = paths::endpoint_cap_metrics(self.cap, 1.5, 0.6, x1 - x0)
+                .map_or(0.0, |m| m.shaft_trim.min((x1 - x0) * 0.55));
+            (Point::new(x0, y), -1.0_f32, Point::new(x0 + trim, y), Point::new(x1, y))
+        };
+
+        frame.stroke(
+            &Path::line(shaft_a, shaft_b),
+            Stroke::default()
+                .with_width(1.5)
+                .with_color(self.color)
+                .with_line_cap(LineCap::Round),
+        );
+
+        if self.cap != EndpointStyle::None {
+            let cap_path = paths::canvas_path(|sink| {
+                paths::emit_endpoint_cap(sink, tip, dir_x, 0.0, self.cap, head_len);
+            });
+            match self.cap {
+                EndpointStyle::OpenArrow | EndpointStyle::Bar => {
+                    frame.stroke(
+                        &cap_path,
+                        Stroke::default()
+                            .with_width(1.5)
+                            .with_color(self.color)
+                            .with_line_cap(LineCap::Round)
+                            .with_line_join(LineJoin::Round),
+                    );
+                }
+                _ => frame.fill(&cap_path, self.color),
+            }
+        }
+
+        vec![frame.into_geometry()]
+    }
 }
 
 #[cfg(test)]

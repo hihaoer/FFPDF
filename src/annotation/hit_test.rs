@@ -75,10 +75,37 @@ pub fn hit_annotation(
             let inner = (dx / inner_rx).powi(2) + (dy / inner_ry).powi(2);
             inner >= 1.0
         }
-        Shape::Line { start, end } | Shape::Arrow { start, end } => {
-            let a = tf.norm_to_vis(*start);
-            let b = tf.norm_to_vis(*end);
-            point_to_segment_distance(point, a, b) <= tol
+        Shape::Line {
+            start,
+            end,
+            control_points,
+        }
+        | Shape::Arrow {
+            start,
+            end,
+            control_points,
+        } => {
+            if control_points.is_empty() {
+                let a = tf.norm_to_vis(*start);
+                let b = tf.norm_to_vis(*end);
+                point_to_segment_distance(point, a, b) <= tol
+            } else {
+                let mut pts = Vec::with_capacity(control_points.len() + 2);
+                let s0 = tf.norm_to_vis(*start);
+                pts.push(iced::Point::new(s0.x, s0.y));
+                for cp in control_points {
+                    let v = tf.norm_to_vis(*cp);
+                    pts.push(iced::Point::new(v.x, v.y));
+                }
+                let s1 = tf.norm_to_vis(*end);
+                pts.push(iced::Point::new(s1.x, s1.y));
+                let sampled = super::paths::sample_catmull_rom(&pts, false, 12);
+                sampled.windows(2).any(|pair| {
+                    let a = VisPoint::new(pair[0].x, pair[0].y);
+                    let b = VisPoint::new(pair[1].x, pair[1].y);
+                    point_to_segment_distance(point, a, b) <= tol
+                })
+            }
         }
         Shape::Highlight { quads, .. } => {
             let pad = tf.px_to_vis(2.0);
@@ -189,6 +216,7 @@ mod tests {
             shape: Shape::Line {
                 start: NormPoint::new(0.1, 0.1),
                 end: NormPoint::new(0.9, 0.9),
+                control_points: Vec::new(),
             },
             style: AnnotationStyle::default_shape(),
             rotation: 0.0,

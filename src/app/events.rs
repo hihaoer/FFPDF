@@ -814,6 +814,11 @@ impl App {
                     self.record_annotation_undo();
                 }
             }
+            ShortcutAction::AnnotationReorder(action) => {
+                if self.tab.annotation.reorder_selected(action) {
+                    self.record_annotation_undo();
+                }
+            }
             ShortcutAction::AnnotationNudge { dx_px, dy_px } => {
                 if let Some((source, _)) = self.tab.annotation.selected()
                     && let Some(view) = self.annotation_page_view(source)

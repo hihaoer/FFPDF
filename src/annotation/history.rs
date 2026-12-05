@@ -10,6 +10,7 @@ use super::model::{Annotation, AnnotationId, PageSourceId};
 pub enum CoalesceKind {
     StrokeWidth,
     CornerRadius,
+    DashScale,
     FontSize,
     Opacity,
     Nudge,
@@ -40,6 +41,13 @@ pub enum AnnotationCommand {
         before: Annotation,
         after: Annotation,
     },
+    /// Moves an annotation's Z-order slot on `source` from `from` to `to`.
+    Reorder {
+        source: PageSourceId,
+        id: AnnotationId,
+        from: usize,
+        to: usize,
+    },
     /// Groups multi-page operations (such as a cross-page text highlight) into
     /// a single undo/redo step.
     Batch(Vec<AnnotationCommand>),
@@ -68,6 +76,22 @@ impl AnnotationCommand {
                     *slot = after.clone();
                 }
                 Some((*source, after.id))
+            }
+            Self::Reorder {
+                source,
+                id,
+                from,
+                to,
+            } => {
+                if let Some(list) = store.get_mut(source)
+                    && *from < list.len()
+                    && list[*from].id == *id
+                {
+                    let ann = list.remove(*from);
+                    let dst = (*to).min(list.len());
+                    list.insert(dst, ann);
+                }
+                Some((*source, *id))
             }
             Self::Batch(commands) => {
                 let mut selected = None;
@@ -103,6 +127,22 @@ impl AnnotationCommand {
                     *slot = before.clone();
                 }
                 Some((*source, before.id))
+            }
+            Self::Reorder {
+                source,
+                id,
+                from,
+                to,
+            } => {
+                if let Some(list) = store.get_mut(source)
+                    && *to < list.len()
+                    && list[*to].id == *id
+                {
+                    let ann = list.remove(*to);
+                    let dst = (*from).min(list.len());
+                    list.insert(dst, ann);
+                }
+                Some((*source, *id))
             }
             Self::Batch(commands) => {
                 let mut selected = None;

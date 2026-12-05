@@ -533,6 +533,16 @@ impl App {
                 open_web_search(&selected_text, self.language);
                 Task::none()
             }
+            (ContextMenu::Annotation { source, id, .. }, Action::ReorderAnnotation(layer_action)) => {
+                if self
+                    .tab
+                    .annotation
+                    .reorder_annotation(source, id, layer_action)
+                {
+                    self.record_annotation_undo();
+                }
+                Task::none()
+            }
             (ContextMenu::Annotation { source, id, .. }, Action::DeleteAnnotation) => {
                 if self.tab.annotation.remove_annotation(source, id) {
                     self.record_annotation_undo();

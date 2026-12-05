@@ -61,6 +61,10 @@ pub enum SelectionHandle {
     Rotate(Handle),
     LineStart,
     LineEnd,
+    /// Existing interior curve anchor `control_points[idx]` on a `Line` or `Arrow`.
+    ControlPoint(usize),
+    /// Virtual `+` midpoint on segment `seg_idx` of a `Line` or `Arrow`: dragging inserts a new anchor.
+    CurveInsert(usize),
     BubbleTail,
 }
 
@@ -70,6 +74,7 @@ impl SelectionHandle {
             Self::Box(h) => h.cursor(),
             Self::Rotate(_) => mouse::Interaction::Grab,
             Self::LineStart | Self::LineEnd => mouse::Interaction::Crosshair,
+            Self::ControlPoint(_) | Self::CurveInsert(_) => mouse::Interaction::Pointer,
             Self::BubbleTail => mouse::Interaction::Pointer,
         }
     }
@@ -230,6 +235,12 @@ pub enum ActiveDrag {
         /// When `true` (`ToolId::Scale`), stroke width scales with segment length.
         scale_properties: bool,
     },
+    DragControlPoint {
+        source: PageSourceId,
+        id: AnnotationId,
+        original: Annotation,
+        index: usize,
+    },
     ResizeBubbleTail {
         source: PageSourceId,
         id: AnnotationId,
@@ -360,7 +371,24 @@ pub fn hit_selection_handle(
         return Some(SelectionHandle::BubbleTail);
     }
     let direct = match &ann.shape {
-        Shape::Line { start, end } | Shape::Arrow { start, end } => {
+        Shape::Line {
+            start,
+            end,
+            control_points,
+        }
+        | Shape::Arrow {
+            start,
+            end,
+            control_points,
+        } => {
+            // 1. Existing interior curve control points take priority.
+            for (idx, cp) in control_points.iter().enumerate() {
+                let p = tf.norm_to_vis(*cp);
+                if local_point.distance(p) <= tol {
+                    return Some(SelectionHandle::ControlPoint(idx));
+                }
+            }
+            // 2. Start & end endpoints.
             let p_end = tf.norm_to_vis(*end);
             if (p_end.x - local_point.x).abs() <= tol && (p_end.y - local_point.y).abs() <= tol {
                 return Some(SelectionHandle::LineEnd);
@@ -369,6 +397,20 @@ pub fn hit_selection_handle(
             if (p_start.x - local_point.x).abs() <= tol && (p_start.y - local_point.y).abs() <= tol
             {
                 return Some(SelectionHandle::LineStart);
+            }
+            // 3. Virtual `+` midpoints along each segment.
+            let mut screen_pts = Vec::with_capacity(control_points.len() + 2);
+            screen_pts.push(tf.norm_to_screen(*start));
+            screen_pts.extend(control_points.iter().map(|p| tf.norm_to_screen(*p)));
+            screen_pts.push(tf.norm_to_screen(*end));
+            let local_screen = tf.vis_to_screen(local_point);
+            for (seg_idx, mid) in super::paths::catmull_rom_segment_midpoints(&screen_pts, false)
+                .into_iter()
+                .enumerate()
+            {
+                if local_screen.distance(mid) <= HANDLE_HIT_PX + 1.5 {
+                    return Some(SelectionHandle::CurveInsert(seg_idx));
+                }
             }
             None
         }
@@ -472,6 +514,7 @@ pub fn build_draw_annotation(
             Shape::Line {
                 start: tf.vis_to_norm(a),
                 end: tf.vis_to_norm(b),
+                control_points: Vec::new(),
             }
         }
         ToolId::Arrow => {
@@ -482,6 +525,7 @@ pub fn build_draw_annotation(
             Shape::Arrow {
                 start: tf.vis_to_norm(a),
                 end: tf.vis_to_norm(b),
+                control_points: Vec::new(),
             }
         }
         ToolId::Freehand | ToolId::Highlight => {
@@ -528,7 +572,7 @@ pub fn drag_endpoint(
 ) -> Annotation {
     let mut updated = original.clone();
     match &mut updated.shape {
-        Shape::Line { start, end } | Shape::Arrow { start, end } => {
+        Shape::Line { start, end, .. } | Shape::Arrow { start, end, .. } => {
             let orig_start_vis = tf.norm_to_vis(*start);
             let orig_end_vis = tf.norm_to_vis(*end);
             let orig_len = orig_start_vis.distance(orig_end_vis);

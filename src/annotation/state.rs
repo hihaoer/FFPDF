@@ -22,7 +22,8 @@ use super::geometry::{NormPoint, PageView, VisPoint, VisRect};
 use super::history::{AnnotationCommand, AnnotationHistory, CoalesceKind};
 use super::interaction::{ActiveDrag, ActiveTextEdit, PageHit, TextEditTarget};
 use super::model::{
-    Annotation, AnnotationId, AnnotationStyle, PageSourceId, Shape, TextKind, TextMarkupKind,
+    Annotation, AnnotationId, AnnotationStyle, EndpointStyle, LayerAction, PageSourceId,
+    RectBorderStyle, Shape, StrokePattern, TextKind, TextMarkupKind,
 };
 use super::pdf_sync::LoadedDocumentAnnotations;
 use super::rasterize::AnnotationExportSnapshot;
@@ -45,6 +46,13 @@ pub enum AnnotationMessage {
     },
     SetStrokeWidth(f32),
     SetCornerRadius(f32),
+    SetStrokePattern(StrokePattern),
+    SetDashScale(f32),
+    SetRectBorder(RectBorderStyle),
+    SetStartCap(EndpointStyle),
+    SetEndCap(EndpointStyle),
+    SwapArrowCaps,
+    ReorderSelected(LayerAction),
     SetOpacity(f32),
     ToggleFill(bool),
     SetFontSize(f32),
@@ -358,6 +366,7 @@ impl AnnotationState {
                 | ActiveDrag::Move { source, .. }
                 | ActiveDrag::ResizeBox { source, .. }
                 | ActiveDrag::ResizeEndpoint { source, .. }
+                | ActiveDrag::DragControlPoint { source, .. }
                 | ActiveDrag::ResizeBubbleTail { source, .. }
                 | ActiveDrag::Rotate { source, .. },
             ) => Some(*source),
@@ -521,6 +530,63 @@ impl AnnotationState {
             return true;
         }
         false
+    }
+
+    /// Returns `(1-based layer position, total layers on page)` for the currently
+    /// selected annotation, or `None` when nothing is selected.
+    pub fn selected_layer_info(&self) -> Option<(usize, usize)> {
+        let (source, id) = self.selected?;
+        let list = self.annotations.get(&source)?;
+        let idx = list.iter().position(|a| a.id == id)?;
+        Some((idx + 1, list.len()))
+    }
+
+    /// Reorders the Z-order of `(source, id)` on its page and pushes an undoable
+    /// [`AnnotationCommand::Reorder`]. Returns `true` when the order changed.
+    pub fn reorder_annotation(
+        &mut self,
+        source: PageSourceId,
+        id: AnnotationId,
+        action: LayerAction,
+    ) -> bool {
+        self.history.break_coalesce();
+        let Some(list) = self.annotations.get_mut(&source) else {
+            return false;
+        };
+        let len = list.len();
+        if len <= 1 {
+            return false;
+        }
+        let Some(from) = list.iter().position(|a| a.id == id) else {
+            return false;
+        };
+        let to = match action {
+            LayerAction::BringToFront => len - 1,
+            LayerAction::BringForward => (from + 1).min(len - 1),
+            LayerAction::SendBackward => from.saturating_sub(1),
+            LayerAction::SendToBack => 0,
+        };
+        if to == from {
+            return false;
+        }
+        let ann = list.remove(from);
+        list.insert(to, ann);
+        self.selected = Some((source, id));
+        self.history.push(AnnotationCommand::Reorder {
+            source,
+            id,
+            from,
+            to,
+        });
+        true
+    }
+
+    /// Reorders the currently selected annotation's Z-order on its page.
+    pub fn reorder_selected(&mut self, action: LayerAction) -> bool {
+        let Some((source, id)) = self.selected else {
+            return false;
+        };
+        self.reorder_annotation(source, id, action)
     }
 
     /// Opens an inline speech-bubble note anchored with its tail tip at `tip_screen`.
@@ -1119,6 +1185,35 @@ impl AnnotationState {
                     .mutate_active_style(Some(CoalesceKind::CornerRadius), |s| {
                         s.corner_radius = clamped
                     });
+            }
+            AnnotationMessage::SetStrokePattern(pattern) => {
+                effect.recorded_edit =
+                    self.mutate_active_style(None, |s| s.stroke_pattern = pattern);
+            }
+            AnnotationMessage::SetDashScale(scale) => {
+                let clamped = scale.clamp(0.5, 2.5);
+                effect.recorded_edit = self
+                    .mutate_active_style(Some(CoalesceKind::DashScale), |s| {
+                        s.dash_scale = clamped
+                    });
+            }
+            AnnotationMessage::SetRectBorder(border) => {
+                effect.recorded_edit =
+                    self.mutate_active_style(None, |s| s.rect_border = border);
+            }
+            AnnotationMessage::SetStartCap(cap) => {
+                effect.recorded_edit = self.mutate_active_style(None, |s| s.start_cap = cap);
+            }
+            AnnotationMessage::SetEndCap(cap) => {
+                effect.recorded_edit = self.mutate_active_style(None, |s| s.end_cap = cap);
+            }
+            AnnotationMessage::SwapArrowCaps => {
+                effect.recorded_edit = self.mutate_active_style(None, |s| {
+                    std::mem::swap(&mut s.start_cap, &mut s.end_cap);
+                });
+            }
+            AnnotationMessage::ReorderSelected(action) => {
+                effect.recorded_edit = self.reorder_selected(action);
             }
             AnnotationMessage::SetOpacity(opacity) => {
                 let clamped = opacity.clamp(0.1, 1.0);

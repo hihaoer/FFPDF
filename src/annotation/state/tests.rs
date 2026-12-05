@@ -1533,3 +1533,178 @@ fn text_markup_kinds_add_overlap_and_clear_with_undo() {
     assert_eq!(state.total_count(), 2);
     assert!(state.has_overlapping_text_markup(&[(0, quad_b)]));
 }
+
+#[test]
+fn line_and_arrow_anchor_insert_drag_delete_and_style_round_trip() {
+    use super::super::model::{EndpointStyle, StrokePattern};
+
+    let mut state = AnnotationState::default();
+    state.update(AnnotationMessage::ToggleMode);
+    state.update(AnnotationMessage::SelectTool(ToolId::Arrow));
+
+    // Draw horizontal arrow from (100, 300) to (400, 300).
+    assert!(state.pointer_down(hit_at(100.0, 300.0), false).consumed);
+    let end = hit_at(400.0, 300.0);
+    state.pointer_drag(end.point_vis, end.view, PointerMods::default());
+    assert!(state.pointer_up().recorded_edit);
+    assert!(state.selected().is_some());
+
+    // Change start/end caps (Circle + Stealth), swap them, and apply dashed density.
+    assert!(
+        state
+            .update(AnnotationMessage::SetStartCap(EndpointStyle::Circle))
+            .recorded_edit
+    );
+    assert!(
+        state
+            .update(AnnotationMessage::SetEndCap(EndpointStyle::Stealth))
+            .recorded_edit
+    );
+    assert!(state.update(AnnotationMessage::SwapArrowCaps).recorded_edit);
+    let styled = state.selected_annotation().unwrap().style;
+    assert_eq!(styled.start_cap, EndpointStyle::Stealth);
+    assert_eq!(styled.end_cap, EndpointStyle::Circle);
+
+    assert!(
+        state
+            .update(AnnotationMessage::SetStrokePattern(StrokePattern::Dashed))
+            .recorded_edit
+    );
+    let mut dash_steps = 0usize;
+    for s in [1.2, 1.5, 1.8, 2.0] {
+        if state
+            .update(AnnotationMessage::SetDashScale(s))
+            .recorded_edit
+        {
+            dash_steps += 1;
+        }
+    }
+    assert_eq!(dash_steps, 1, "continuous dash scale drags must coalesce");
+    assert!((state.selected_annotation().unwrap().style.dash_scale - 2.0).abs() < 1e-5);
+
+    // Drag virtual `+` midpoint (250, 300) downward to (250, 420) -> inserts smooth curve anchor!
+    assert!(state.pointer_down(hit_at(250.0, 300.0), false).consumed);
+    let bent = hit_at(250.0, 420.0);
+    state.pointer_drag(bent.point_vis, bent.view, PointerMods::default());
+    assert!(state.pointer_up().recorded_edit);
+
+    match &state.selected_annotation().unwrap().shape {
+        Shape::Arrow { control_points, .. } => assert_eq!(control_points.len(), 1),
+        other => panic!("expected curved Arrow, got {other:?}"),
+    }
+
+    // Hit-test along the bent curve succeeds near (250, 420) and misses original chord midpoint (250, 300).
+    let tf = PaperFrame::identity(page_rect(), Size::new(612.0, 792.0));
+    let curved = state.selected_annotation().unwrap();
+    assert!(super::super::hit_test::hit_annotation(
+        curved,
+        tf.screen_to_vis(Point::new(250.0, 420.0)),
+        tf,
+        Size::new(612.0, 792.0),
+    ));
+    assert!(!super::super::hit_test::hit_annotation(
+        curved,
+        tf.screen_to_vis(Point::new(250.0, 300.0)),
+        tf,
+        Size::new(612.0, 792.0),
+    ));
+
+    // Double-clicking the control point removes it and restores straight arrow.
+    assert!(
+        state
+            .pointer_down(hit_at(250.0, 420.0), true)
+            .recorded_edit
+    );
+    match &state.selected_annotation().unwrap().shape {
+        Shape::Arrow { control_points, .. } => assert!(control_points.is_empty()),
+        other => panic!("expected straight Arrow, got {other:?}"),
+    }
+
+    // Undo restores the bent anchor cleanly.
+    assert!(state.undo());
+    match &state.selected_annotation().unwrap().shape {
+        Shape::Arrow { control_points, .. } => assert_eq!(control_points.len(), 1),
+        other => panic!("expected restored curved Arrow, got {other:?}"),
+    }
+}
+
+#[test]
+fn wavy_rect_and_layer_z_order_reorder_and_rasterize_cleanly() {
+    use super::super::model::{LayerAction, RectBorderStyle, StrokePattern};
+
+    let mut state = AnnotationState::default();
+    state.update(AnnotationMessage::ToggleMode);
+    state.update(AnnotationMessage::SelectTool(ToolId::Rect));
+    state.update(AnnotationMessage::SetRectBorder(RectBorderStyle::Wavy));
+    state.update(AnnotationMessage::SetStrokePattern(StrokePattern::DashDot));
+
+    // Draw 3 rectangles (ids in creation order: r1 bottom, r2 middle, r3 top).
+    let mut ids = Vec::new();
+    for offset in [0.0_f32, 40.0, 80.0] {
+        assert!(
+            state
+                .pointer_down(hit_at(120.0 + offset, 120.0 + offset), false)
+                .consumed
+        );
+        let br = hit_at(280.0 + offset, 220.0 + offset);
+        state.pointer_drag(br.point_vis, br.view, PointerMods::default());
+        assert!(state.pointer_up().recorded_edit);
+        ids.push(state.selected().unwrap().1);
+    }
+
+    let order = |s: &AnnotationState| -> Vec<AnnotationId> {
+        s.page_annotations(0)
+            .unwrap()
+            .iter()
+            .map(|a| a.id)
+            .collect()
+    };
+    assert_eq!(order(&state), ids);
+    assert_eq!(state.selected_layer_info(), Some((3, 3)));
+
+    // Send top rect (ids[2]) backward -> middle (2/3).
+    assert!(
+        state
+            .update(AnnotationMessage::ReorderSelected(LayerAction::SendBackward))
+            .recorded_edit
+    );
+    assert_eq!(order(&state), vec![ids[0], ids[2], ids[1]]);
+    assert_eq!(state.selected_layer_info(), Some((2, 3)));
+
+    // Send to back -> bottom (1/3).
+    assert!(
+        state
+            .update(AnnotationMessage::ReorderSelected(LayerAction::SendToBack))
+            .recorded_edit
+    );
+    assert_eq!(order(&state), vec![ids[2], ids[0], ids[1]]);
+    assert_eq!(state.selected_layer_info(), Some((1, 3)));
+
+    // Bring to front -> back to top (3/3).
+    assert!(
+        state
+            .update(AnnotationMessage::ReorderSelected(LayerAction::BringToFront))
+            .recorded_edit
+    );
+    assert_eq!(order(&state), vec![ids[0], ids[1], ids[2]]);
+
+    // Undo / Redo unwinds layer reorder deterministically.
+    assert!(state.undo());
+    assert_eq!(order(&state), vec![ids[2], ids[0], ids[1]]);
+    assert!(state.redo());
+    assert_eq!(order(&state), vec![ids[0], ids[1], ids[2]]);
+
+    // Offscreen tiny-skia rasterizer renders wavy + dash-dot rectangles with real pixels.
+    let anns = state.page_annotations(0).unwrap();
+    let (_, pixmap) =
+        super::super::rasterize::render_annotations_tight_pixmap(anns, Size::new(612.0, 792.0), 144.0)
+            .expect("wavy rectangles should rasterize");
+    let opaque_px = pixmap
+        .data()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[3] > 20)
+        .count();
+    assert!(opaque_px > 500, "expected visible wavy stroke pixels, got {opaque_px}");
+}

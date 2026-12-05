@@ -51,6 +51,9 @@ pub struct ToolCapabilities {
     pub color: bool,
     pub stroke_width: Option<(f32, f32)>,
     pub corner_radius: Option<(f32, f32)>,
+    pub stroke_pattern: bool,
+    pub rect_border: bool,
+    pub endpoints: bool,
     pub opacity: bool,
     pub fill: bool,
     pub font_size: Option<(f32, f32)>,
@@ -61,6 +64,9 @@ impl ToolCapabilities {
         color: false,
         stroke_width: None,
         corner_radius: None,
+        stroke_pattern: false,
+        rect_border: false,
+        endpoints: false,
         opacity: false,
         fill: false,
         font_size: None,
@@ -70,6 +76,9 @@ impl ToolCapabilities {
         self.color
             || self.stroke_width.is_some()
             || self.corner_radius.is_some()
+            || self.stroke_pattern
+            || self.rect_border
+            || self.endpoints
             || self.opacity
             || self.fill
             || self.font_size.is_some()
@@ -147,10 +156,8 @@ pub const TOOL_REGISTRY: &[ToolDescriptor] = &[
         capabilities: ToolCapabilities {
             color: true,
             stroke_width: Some((4.0, 40.0)),
-            corner_radius: None,
             opacity: true,
-            fill: false,
-            font_size: None,
+            ..ToolCapabilities::NONE
         },
         default_style: AnnotationStyle::default_highlight,
     },
@@ -165,10 +172,8 @@ pub const TOOL_REGISTRY: &[ToolDescriptor] = &[
         capabilities: ToolCapabilities {
             color: true,
             stroke_width: Some((1.0, 20.0)),
-            corner_radius: None,
             opacity: true,
-            fill: false,
-            font_size: None,
+            ..ToolCapabilities::NONE
         },
         default_style: AnnotationStyle::default_freehand,
     },
@@ -184,9 +189,11 @@ pub const TOOL_REGISTRY: &[ToolDescriptor] = &[
             color: true,
             stroke_width: Some((1.0, 12.0)),
             corner_radius: Some((0.0, 48.0)),
+            stroke_pattern: true,
+            rect_border: true,
             opacity: true,
             fill: true,
-            font_size: None,
+            ..ToolCapabilities::NONE
         },
         default_style: AnnotationStyle::default_shape,
     },
@@ -201,10 +208,10 @@ pub const TOOL_REGISTRY: &[ToolDescriptor] = &[
         capabilities: ToolCapabilities {
             color: true,
             stroke_width: Some((1.0, 12.0)),
-            corner_radius: None,
+            stroke_pattern: true,
             opacity: true,
             fill: true,
-            font_size: None,
+            ..ToolCapabilities::NONE
         },
         default_style: AnnotationStyle::default_shape,
     },
@@ -219,10 +226,9 @@ pub const TOOL_REGISTRY: &[ToolDescriptor] = &[
         capabilities: ToolCapabilities {
             color: true,
             stroke_width: Some((1.0, 12.0)),
-            corner_radius: None,
+            stroke_pattern: true,
             opacity: true,
-            fill: false,
-            font_size: None,
+            ..ToolCapabilities::NONE
         },
         default_style: AnnotationStyle::default_shape,
     },
@@ -237,12 +243,12 @@ pub const TOOL_REGISTRY: &[ToolDescriptor] = &[
         capabilities: ToolCapabilities {
             color: true,
             stroke_width: Some((1.0, 12.0)),
-            corner_radius: None,
+            stroke_pattern: true,
+            endpoints: true,
             opacity: true,
-            fill: false,
-            font_size: None,
+            ..ToolCapabilities::NONE
         },
-        default_style: AnnotationStyle::default_shape,
+        default_style: AnnotationStyle::default_arrow,
     },
     ToolDescriptor {
         id: ToolId::Text,
@@ -254,11 +260,9 @@ pub const TOOL_REGISTRY: &[ToolDescriptor] = &[
         status: ToolStatus::Ready,
         capabilities: ToolCapabilities {
             color: true,
-            stroke_width: None,
-            corner_radius: None,
             opacity: true,
-            fill: false,
             font_size: Some((10.0, 48.0)),
+            ..ToolCapabilities::NONE
         },
         default_style: AnnotationStyle::default_text,
     },
@@ -272,11 +276,9 @@ pub const TOOL_REGISTRY: &[ToolDescriptor] = &[
         status: ToolStatus::Ready,
         capabilities: ToolCapabilities {
             color: true,
-            stroke_width: None,
-            corner_radius: None,
             opacity: true,
-            fill: false,
             font_size: Some((10.0, 32.0)),
+            ..ToolCapabilities::NONE
         },
         default_style: AnnotationStyle::default_bubble,
     },
