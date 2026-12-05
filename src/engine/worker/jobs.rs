@@ -274,6 +274,7 @@ impl<'p> Session<'_, 'p> {
                                 };
                             if let Err(error) =
                                 crate::annotation::pdf_sync::apply_annotations_to_document(
+                                    self.pdfium,
                                     document,
                                     &extracted_snapshot,
                                     crate::annotation::rasterize::STAMP_DPI,

@@ -157,6 +157,7 @@ impl<'p> Session<'_, 'p> {
             .load_pdf_from_byte_vec(bytes, None)
             .map_err(|e| e.to_string())?;
         crate::annotation::pdf_sync::apply_annotations_to_document(
+            self.pdfium,
             &mut copy,
             snapshot,
             crate::annotation::rasterize::STAMP_DPI,
