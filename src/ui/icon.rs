@@ -94,6 +94,7 @@ icons! {
     BookmarkPlus => "bookmark-plus",
     Copy => "copy",
     StickyNote => "sticky-note",
+    Pipette => "pipette",
     MacClose => "macos-close",
     MacMinimize => "macos-minimize",
     MacMaximize => "macos-maximize",

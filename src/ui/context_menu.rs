@@ -14,6 +14,7 @@ use crate::ui::theme::{self, Palette};
 
 /// Five curated highlight swatches matching standard PDF reader palettes:
 /// Yellow, Sky Blue, Rose Pink, Mint Green, Coral Red.
+#[allow(dead_code)]
 pub const HIGHLIGHT_SWATCHES: [([f32; 4], &str, &str); 5] = [
     ([0.992, 0.878, 0.278, 1.0], "黄色高亮", "Yellow Highlight"),
     ([0.376, 0.647, 0.980, 1.0], "蓝色高亮", "Blue Highlight"),
@@ -51,6 +52,10 @@ pub enum ContextMenu {
         window_at: Point,
         slot: u32,
     },
+    OutlineItem {
+        window_at: Point,
+        index: usize,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -72,6 +77,8 @@ pub enum Action {
     RotatePages(i8),
     ExpandPages,
     DeletePages,
+    RenameOutline(usize),
+    DeleteOutline(usize),
     Close,
 }
 
@@ -114,7 +121,7 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
             .spacing(6)
             .align_y(Center);
 
-            for (rgba, zh, en) in HIGHLIGHT_SWATCHES {
+            for (idx, rgba) in app.highlight_colors.iter().copied().enumerate() {
                 let swatch_color = Color::from_rgb(rgba[0], rgba[1], rgba[2]);
                 let ring = Color {
                     a: 0.22,
@@ -138,10 +145,14 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                             ..button::Style::default()
                         }
                     });
+                let tip_text = match lang {
+                    crate::i18n::Language::Zh => format!("高亮色 {}", idx + 1),
+                    crate::i18n::Language::En => format!("Highlight {}", idx + 1),
+                };
                 swatch_row = swatch_row.push(crate::ui::tip(
                     palette,
                     dot,
-                    lang.pick(zh, en),
+                    tip_text,
                     iced::widget::tooltip::Position::Top,
                 ));
             }
@@ -411,6 +422,30 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                     ),
                     "",
                     Some(Action::InsertFileAt(*slot)),
+                    palette,
+                ),
+            ]
+            .spacing(2)
+            .width(WIDTH);
+            let card = container(items)
+                .padding(6)
+                .style(move |_| theme::popover(palette))
+                .into();
+            (*window_at, WIDTH + 12.0, 76.0, card)
+        }
+        ContextMenu::OutlineItem { window_at, index } => {
+            const WIDTH: f32 = 176.0;
+            let items = column![
+                row_action(
+                    lang.pick("重命名", "Rename"),
+                    "",
+                    Some(Action::RenameOutline(*index)),
+                    palette,
+                ),
+                row_action(
+                    lang.pick("删除书签", "Delete Bookmark"),
+                    "",
+                    Some(Action::DeleteOutline(*index)),
                     palette,
                 ),
             ]

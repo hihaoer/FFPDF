@@ -1,7 +1,7 @@
 //! Primary Elm `update` / `handle` message dispatcher and macOS menu command routing.
 
 mod document_ops;
-mod input;
+pub(super) mod input;
 mod preferences;
 mod view_nav;
 mod window_lifecycle;
@@ -119,6 +119,8 @@ impl App {
                     | Message::ContextMenuAction(_)
                     | Message::SidebarPageContextMenu { .. }
                     | Message::SidebarGapClicked { .. }
+                    | Message::OutlineRowRightClicked { .. }
+                    | Message::EyedropperTick
                     | Message::Viewer(
                         Interaction::ContextMenu { .. }
                             | Interaction::Hovered { .. }
@@ -404,6 +406,80 @@ impl App {
             }
             Message::RemoveOutlineItem(index) => {
                 self.handle_remove_outline_item(index);
+                Task::none()
+            }
+            Message::OutlineRowPressed(index) => self.handle_outline_row_pressed(index),
+            Message::OutlineRowRightClicked { index, window_at } => {
+                if self.document().is_some_and(|d| index < d.outline.len()) {
+                    self.context_menu = Some(ui::context_menu::ContextMenu::OutlineItem {
+                        window_at,
+                        index,
+                    });
+                }
+                Task::none()
+            }
+            Message::OutlineRenameStart(index) => self.handle_outline_rename_start(index),
+            Message::OutlineRenameInput(value) => {
+                if let Some((_, draft)) = &mut self.sidebar.editing_outline {
+                    *draft = value;
+                }
+                Task::none()
+            }
+            Message::OutlineRenameCommit => {
+                self.handle_outline_rename_commit();
+                Task::none()
+            }
+            Message::OutlineRenameCancel => {
+                self.sidebar.editing_outline = None;
+                Task::none()
+            }
+            Message::OutlineDragStart(index) => {
+                if self.document().is_some_and(|d| index < d.outline.len()) {
+                    self.sidebar.editing_outline = None;
+                    self.sidebar.outline_drag = Some((index, index));
+                }
+                Task::none()
+            }
+            Message::OutlineDragHover(target) => {
+                if let Some((from, _)) = self.sidebar.outline_drag
+                    && let Some(doc) = self.document()
+                    && doc.outline.get(from).and_then(|i| i.page)
+                        == doc.outline.get(target).and_then(|i| i.page)
+                {
+                    self.sidebar.outline_drag = Some((from, target));
+                }
+                Task::none()
+            }
+            Message::OutlineDragRelease => {
+                self.handle_outline_drag_release();
+                Task::none()
+            }
+            Message::SelectHighlightPresetSlot(index) => {
+                self.handle_select_highlight_preset_slot(index);
+                Task::none()
+            }
+            Message::SetHighlightPresetHsv { index, h, s, v } => {
+                self.handle_set_highlight_preset_hsv(index, h, s, v);
+                Task::none()
+            }
+            Message::HighlightPresetHexInput { index, hex } => {
+                self.handle_highlight_preset_hex_input(index, hex);
+                Task::none()
+            }
+            Message::ResetHighlightPresetColors => {
+                self.handle_reset_highlight_preset_colors();
+                Task::none()
+            }
+            Message::StartEyedropper(target) => {
+                self.handle_start_eyedropper(target);
+                Task::none()
+            }
+            Message::EyedropperTick => {
+                self.handle_eyedropper_tick();
+                Task::none()
+            }
+            Message::CancelEyedropper => {
+                self.eyedropper = None;
                 Task::none()
             }
             Message::GoTo(page) => {

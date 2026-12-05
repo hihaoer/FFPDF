@@ -523,13 +523,17 @@ impl App {
                     .document()
                     .map(|doc| doc.outline.clone())
                     .unwrap_or_default();
-                outline.push(engine::OutlineItem {
-                    title,
-                    depth: 0,
-                    page: Some(anchor_slot),
-                    top: anchor_top_pt,
-                });
+                let inserted_at = insert_outline_item_by_page(
+                    &mut outline,
+                    engine::OutlineItem {
+                        title,
+                        depth: 0,
+                        page: Some(anchor_slot),
+                        top: anchor_top_pt,
+                    },
+                );
                 self.apply_outline_update(outline);
+                self.sidebar.ensure_outline_visible(inserted_at);
                 self.tab.viewer.clear_selection();
                 self.notify(
                     self.language
@@ -601,6 +605,13 @@ impl App {
                     next.delete_slots(&slots);
                     self.commit_edit(next);
                 }
+                Task::none()
+            }
+            (ContextMenu::OutlineItem { .. }, Action::RenameOutline(index)) => {
+                self.handle_outline_rename_start(index)
+            }
+            (ContextMenu::OutlineItem { .. }, Action::DeleteOutline(index)) => {
+                self.handle_remove_outline_item(index);
                 Task::none()
             }
             _ => Task::none(),
@@ -741,13 +752,17 @@ impl App {
             Language::Zh => format!("第 {} 页", page + 1),
             Language::En => format!("Page {}", page + 1),
         };
-        outline.push(engine::OutlineItem {
-            title,
-            depth: 0,
-            page: Some(page),
-            top: None,
-        });
+        let inserted_at = insert_outline_item_by_page(
+            &mut outline,
+            engine::OutlineItem {
+                title,
+                depth: 0,
+                page: Some(page),
+                top: None,
+            },
+        );
         self.apply_outline_update(outline);
+        self.sidebar.ensure_outline_visible(inserted_at);
         self.notify(
             self.language
                 .pick("已添加当前页书签", "Added current page bookmark"),
@@ -756,15 +771,85 @@ impl App {
     }
 
     pub(super) fn handle_remove_outline_item(&mut self, index: usize) {
+        let Some(mut outline) = self.document().map(|doc| doc.outline.clone()) else {
+            return;
+        };
+        if index >= outline.len() {
+            return;
+        }
+        self.sidebar.editing_outline = None;
+        self.sidebar.outline_drag = None;
+        outline.remove(index);
+        self.apply_outline_update(outline);
+    }
+
+    pub(super) fn handle_outline_row_pressed(&mut self, index: usize) -> Task<Message> {
+        let now = Instant::now();
+        let is_double = self
+            .sidebar
+            .outline_last_click
+            .is_some_and(|(last_idx, at)| {
+                last_idx == index && now.duration_since(at) <= Duration::from_millis(380)
+            });
+        if is_double {
+            self.sidebar.outline_last_click = None;
+            return self.handle_outline_rename_start(index);
+        }
+        self.sidebar.outline_last_click = Some((index, now));
+        self.handle_go_to_outline(index);
+        Task::none()
+    }
+
+    pub(super) fn handle_outline_rename_start(&mut self, index: usize) -> Task<Message> {
+        let Some(title) = self
+            .document()
+            .and_then(|doc| doc.outline.get(index))
+            .map(|item| item.title.clone())
+        else {
+            return Task::none();
+        };
+        self.sidebar.editing_outline = Some((index, title));
+        self.sidebar.outline_drag = None;
+        let id = iced::widget::Id::new(sidebar::OUTLINE_RENAME_FIELD);
+        Task::batch([
+            iced::widget::operation::focus(id.clone()),
+            iced::widget::operation::select_all(id),
+        ])
+    }
+
+    pub(super) fn handle_outline_rename_commit(&mut self) {
+        let Some((index, draft)) = self.sidebar.editing_outline.take() else {
+            return;
+        };
+        let trimmed = draft.trim();
+        if trimmed.is_empty() {
+            return;
+        }
         let Some(doc) = self.document() else {
             return;
         };
-        if index >= doc.outline.len() {
+        if index >= doc.outline.len() || doc.outline[index].title == trimmed {
             return;
         }
         let mut outline = doc.outline.clone();
-        outline.remove(index);
+        outline[index].title = trimmed.to_owned();
         self.apply_outline_update(outline);
+    }
+
+    pub(super) fn handle_outline_drag_release(&mut self) {
+        let Some((from, to)) = self.sidebar.outline_drag.take() else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+        let Some(doc) = self.document() else {
+            return;
+        };
+        let mut outline = doc.outline.clone();
+        if reorder_outline_within_page(&mut outline, from, to) {
+            self.apply_outline_update(outline);
+        }
     }
 
     pub(super) fn handle_toggle_hand_tool(&mut self) -> Task<Message> {
@@ -827,6 +912,14 @@ impl App {
 
     pub(super) fn handle_escape(&mut self) -> Task<Message> {
         if self.context_menu.take().is_some() {
+            return Task::none();
+        }
+        if self.eyedropper.take().is_some() {
+            return Task::none();
+        }
+        if self.sidebar.editing_outline.take().is_some()
+            || self.sidebar.outline_drag.take().is_some()
+        {
             return Task::none();
         }
         if self.tab_overflow_motion.value > 0.01 || self.tab_overflow_motion.to > 0.5 {
@@ -1051,6 +1144,59 @@ impl App {
             }
         }
     }
+}
+
+/// Inserts a newly added bookmark directly beneath the existing outline entry
+/// corresponding to its page (inheriting that entry's depth) rather than blindly
+/// appending to the end of the entire outline.
+pub(crate) fn insert_outline_item_by_page(
+    outline: &mut Vec<engine::OutlineItem>,
+    mut item: engine::OutlineItem,
+) -> usize {
+    let Some(target_page) = item.page else {
+        outline.push(item);
+        return outline.len() - 1;
+    };
+    let anchor = outline
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, existing)| existing.page.is_some_and(|p| p <= target_page));
+    match anchor {
+        Some((idx, existing)) => {
+            item.depth = existing.depth;
+            let insert_at = idx + 1;
+            outline.insert(insert_at, item);
+            insert_at
+        }
+        None => {
+            item.depth = outline.first().map_or(0, |first| first.depth);
+            outline.insert(0, item);
+            0
+        }
+    }
+}
+
+/// Reorders outline entries strictly within the same page group so user-inserted
+/// bookmarks on a page can be dragged into their desired order without crossing
+/// into unrelated pages.
+pub(crate) fn reorder_outline_within_page(
+    outline: &mut Vec<engine::OutlineItem>,
+    from: usize,
+    to: usize,
+) -> bool {
+    if from == to || from >= outline.len() || to >= outline.len() {
+        return false;
+    }
+    let Some(page) = outline[from].page else {
+        return false;
+    };
+    if outline[to].page != Some(page) {
+        return false;
+    }
+    let item = outline.remove(from);
+    outline.insert(to, item);
+    true
 }
 
 fn normalize_outline_title(raw: &str, page_slot: u32, language: Language) -> String {

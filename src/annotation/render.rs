@@ -15,7 +15,7 @@ use super::interaction::{
 };
 use super::model::{
     Annotation, PageSourceId, RectBorderStyle, Shape, TextKind, TextMarkupKind,
-    layout_text_paragraphs, margin_note_card_layout, margin_note_leader, rgba_with_opacity,
+    margin_note_card_layout, margin_note_leader, rgba_with_opacity,
 };
 use super::paths;
 use super::state::AnnotationState;
@@ -972,15 +972,17 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
             }
             let font_px = tf.stroke_px(style.font_size).max(1.0);
             let line_h = style.line_height.max(1.0);
+            let font = style.font_family.to_iced_font();
             match *kind {
                 TextKind::Point => {
                     let pos = tf.norm_to_screen(*anchor);
-                    let (paragraphs, _) = layout_text_paragraphs(
+                    let (paragraphs, _) = super::model::layout_text_paragraphs_with_font(
                         content,
                         font_px,
                         f32::INFINITY,
                         line_h,
                         style.paragraph_spacing,
+                        style.font_family,
                     );
                     for para in paragraphs {
                         if para.text.is_empty() {
@@ -993,7 +995,7 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
                             color: stroke_color,
                             size: font_px.into(),
                             line_height: iced::widget::text::LineHeight::Relative(line_h),
-                            font: crate::ui::font(),
+                            font,
                             shaping: iced::widget::text::Shaping::Advanced,
                             ..CanvasText::default()
                         });
@@ -1007,12 +1009,13 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
                         (p1.x - p0.x).abs().max(font_px),
                         (p1.y - p0.y).abs().max(font_px * line_h),
                     );
-                    let (paragraphs, _) = layout_text_paragraphs(
+                    let (paragraphs, _) = super::model::layout_text_paragraphs_with_font(
                         content,
                         font_px,
                         size.width,
                         line_h,
                         style.paragraph_spacing,
+                        style.font_family,
                     );
                     for para in paragraphs {
                         if para.y_offset >= size.height {
@@ -1028,7 +1031,7 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
                             color: stroke_color,
                             size: font_px.into(),
                             line_height: iced::widget::text::LineHeight::Relative(line_h),
-                            font: crate::ui::font(),
+                            font,
                             shaping: iced::widget::text::Shaping::Advanced,
                             ..CanvasText::default()
                         });
@@ -1150,12 +1153,14 @@ fn draw_margin_note(
 
     // 4. Wrapped comment text.
     if draw_text && !content.is_empty() {
-        let (paragraphs, _) = layout_text_paragraphs(
+        let font = style.font_family.to_iced_font();
+        let (paragraphs, _) = super::model::layout_text_paragraphs_with_font(
             content,
             m.font_px,
             text_rect.width,
             m.line_height,
             style.paragraph_spacing,
+            style.font_family,
         );
         for para in paragraphs {
             if para.y_offset >= text_rect.height {
@@ -1171,7 +1176,7 @@ fn draw_margin_note(
                 color: text_color,
                 size: m.font_px.into(),
                 line_height: iced::widget::text::LineHeight::Relative(m.line_height),
-                font: crate::ui::font(),
+                font,
                 shaping: iced::widget::text::Shaping::Advanced,
                 ..CanvasText::default()
             });

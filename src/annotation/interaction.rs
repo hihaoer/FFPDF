@@ -15,7 +15,8 @@ use super::geometry::{
 };
 use super::hit_test::hit_annotation;
 use super::model::{
-    Annotation, AnnotationId, AnnotationStyle, PageSourceId, Shape, TextKind, measure_text_px,
+    Annotation, AnnotationId, AnnotationStyle, PageSourceId, Shape, TextKind,
+    measure_text_px_with_font,
 };
 use super::tool::ToolId;
 
@@ -156,7 +157,14 @@ pub fn live_bubble_edit_rect(
 
     let (tl, body_size) = match edit.kind {
         TextKind::Point => {
-            let raw_sz = measure_text_px(&raw_text, font_px, f32::INFINITY, 1.4, 1.4);
+            let raw_sz = measure_text_px_with_font(
+                &raw_text,
+                font_px,
+                f32::INFINITY,
+                1.4,
+                1.4,
+                edit.style.font_family,
+            );
             let inner_w = (raw_sz.width + font_px * 1.4).max(120.0);
             let inner_h = raw_sz.height.max(m.row_h);
             let sz = Size::new(inner_w + m.pad_x * 2.0, inner_h + m.pad_y * 2.0);
@@ -173,7 +181,14 @@ pub fn live_bubble_edit_rect(
             let tl = Point::new(p0.x.min(p1.x), p0.y.min(p1.y));
             let box_w = (p1.x - p0.x).abs().max(m.font_px * 4.0 + m.pad_x * 2.0);
             let inner_w = (box_w - m.pad_x * 2.0).max(m.font_px * 3.0);
-            let raw_sz = measure_text_px(&raw_text, font_px, inner_w, 1.4, 1.4);
+            let raw_sz = measure_text_px_with_font(
+                &raw_text,
+                font_px,
+                inner_w,
+                1.4,
+                1.4,
+                edit.style.font_family,
+            );
             let box_h = (p1.y - p0.y)
                 .abs()
                 .max(raw_sz.height + m.pad_y * 2.0)

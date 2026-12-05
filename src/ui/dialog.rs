@@ -280,7 +280,10 @@ fn dialog_title(kind: Kind, lang: Language) -> &'static str {
 pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
     let state = app.dialog.as_ref().expect("visible dialog");
     let header = dialog_title(state.kind, app.language);
-    let content = column![title(header, app.palette)].spacing(20).width(Fill);
+    let spacing = if state.kind == Kind::Settings { 12 } else { 20 };
+    let content = column![title(header, app.palette)]
+        .spacing(spacing)
+        .width(Fill);
     let content = match state.kind {
         Kind::Settings => view_settings(app, content),
         Kind::About => view_about(app, content),
@@ -451,7 +454,9 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
             ]
             .spacing(12)
             .align_y(Center),
-        );
+        )
+        .push(rule(p))
+        .push(highlight_colors_section(app));
     if cfg!(windows) && app.chrome_style == theme::ChromeStyle::Windows {
         content = content.push(rule(p)).push(
             row![
@@ -510,6 +515,99 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
             ]
             .align_y(Center),
         )
+}
+
+fn highlight_colors_section<'a>(app: &'a App) -> Element<'a, Message> {
+    let p = app.palette;
+    let lang = app.language;
+    let mut dots = row![].spacing(8).align_y(Center);
+
+    for (idx, rgba) in app.highlight_colors.iter().copied().enumerate() {
+        let active = app.highlight_editor_slot == Some(idx);
+        let fill = Color::from_rgb(rgba[0], rgba[1], rgba[2]);
+        let inner_ring = theme::swatch_ring(p);
+        let inner = container(space().width(18).height(18)).style(move |_| container::Style {
+            background: Some(fill.into()),
+            border: iced::Border {
+                color: inner_ring,
+                width: 0.75,
+                radius: iced::border::radius(9.0),
+            },
+            ..Default::default()
+        });
+        let btn = button(container(inner).center(24))
+            .width(24)
+            .height(24)
+            .padding(0)
+            .on_press(Message::SelectHighlightPresetSlot(idx))
+            .style(move |_, status| {
+                let ring = if active {
+                    p.accent
+                } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                    p.muted
+                } else {
+                    Color::TRANSPARENT
+                };
+                button::Style {
+                    background: None,
+                    border: iced::Border {
+                        color: ring,
+                        width: if active { 1.8 } else { 1.0 },
+                        radius: iced::border::radius(12.0),
+                    },
+                    ..Default::default()
+                }
+            });
+        dots = dots.push(btn);
+    }
+
+    let reset_btn = button(
+        text(lang.pick("恢复默认", "Reset"))
+            .size(11.5)
+            .color(p.muted),
+    )
+    .padding([4, 8])
+    .on_press(Message::ResetHighlightPresetColors)
+    .style(move |_, status| theme::ghost_button(p, status, false));
+
+    let header = row![
+        column![
+            text(lang.pick("默认高亮颜色", "Default highlight colors")).size(13),
+            note(
+                lang.pick(
+                    "点击色点可使用调色板或屏幕取色自定义右键高亮色",
+                    "Click any swatch to customize with palette or screen eyedropper",
+                ),
+                p,
+            )
+        ]
+        .spacing(4)
+        .width(Fill),
+        dots,
+        reset_btn,
+    ]
+    .spacing(10)
+    .align_y(Center);
+
+    let mut section = column![header].spacing(10).width(Fill);
+    if let Some(slot) = app.highlight_editor_slot
+        && let Some(&rgba) = app.highlight_colors.get(slot)
+    {
+        let hex_value = if app.highlight_editor_hex.is_empty() {
+            crate::annotation::color::rgba_to_hex(rgba)
+        } else {
+            app.highlight_editor_hex.clone()
+        };
+        section = section.push(crate::annotation::color::custom_color_editor(
+            p,
+            lang,
+            rgba,
+            app.highlight_editor_hue,
+            hex_value,
+            crate::annotation::color::EyedropperTarget::HighlightPreset(slot),
+        ));
+    }
+    section.into()
 }
 
 fn view_about<'a>(app: &'a App, content: Column<'a, Message>) -> Column<'a, Message> {

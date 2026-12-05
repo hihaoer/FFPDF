@@ -2408,6 +2408,59 @@ pub(super) fn should_restore_fullscreen_client_rect(
     presenting && borderless_fullscreen_style && proposed == monitor && calculated != proposed
 }
 
+/// Result of sampling the screen pixel directly underneath the OS pointer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenSample {
+    pub rgba: [f32; 4],
+    pub left_down: bool,
+    pub cancel_down: bool,
+}
+
+/// Samples the color under the current OS mouse cursor anywhere on screen,
+/// alongside the live left-click confirm and right-click/Esc cancel states.
+pub fn sample_screen_pixel_at_cursor() -> Option<ScreenSample> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+        let mut pt = POINT::default();
+        // SAFETY: Win32 cursor & screen DC sampling on the UI thread; DC is always released.
+        unsafe {
+            GetCursorPos(&mut pt).ok()?;
+            let hdc = GetDC(None);
+            if hdc.is_invalid() {
+                return None;
+            }
+            let raw = GetPixel(hdc, pt.x, pt.y).0;
+            let _ = ReleaseDC(None, hdc);
+            if raw == u32::MAX {
+                return None;
+            }
+            let r = (raw & 0xFF) as f32 / 255.0;
+            let g = ((raw >> 8) & 0xFF) as f32 / 255.0;
+            let b = ((raw >> 16) & 0xFF) as f32 / 255.0;
+            let left_down = (GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16 & 0x8000) != 0;
+            let right_down = (GetAsyncKeyState(i32::from(VK_RBUTTON.0)) as u16 & 0x8000) != 0;
+            let esc_down = (GetAsyncKeyState(i32::from(VK_ESCAPE.0)) as u16 & 0x8000) != 0;
+            Some(ScreenSample {
+                rgba: [r, g, b, 1.0],
+                left_down,
+                cancel_down: right_down || esc_down,
+            })
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CustomCursor, rasterize_custom_cursor};

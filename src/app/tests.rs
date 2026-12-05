@@ -5509,3 +5509,140 @@ fn text_underline_hugs_glyph_bottom_and_horizontal_scrollbar_tracks_wide_pages()
     viewer.scroll_x_to_fraction(0.0);
     assert!(viewer.scroll_x().abs() < 1.0);
 }
+
+#[test]
+fn font_choice_roundtrips_json_and_updates_active_text_annotation() {
+    use crate::annotation::model::{AnnotationStyle, FontChoice, available_font_choices};
+
+    let choices = available_font_choices();
+    assert!(!choices.is_empty());
+    assert_eq!(choices[0], FontChoice::DEFAULT);
+
+    // Default font omits `font_family` in JSON for backward compatibility.
+    let default_style = AnnotationStyle::default_text();
+    let json_default = serde_json::to_string(&default_style).unwrap();
+    assert!(!json_default.contains("font_family"));
+    let back_default: AnnotationStyle = serde_json::from_str(&json_default).unwrap();
+    assert_eq!(back_default.font_family, FontChoice::DEFAULT);
+
+    // Custom font survives serialization cleanly.
+    let mut custom_style = AnnotationStyle::default_text();
+    custom_style.font_family = FontChoice::custom("Times New Roman");
+    let json_custom = serde_json::to_string(&custom_style).unwrap();
+    assert!(json_custom.contains("Times New Roman"));
+    let back_custom: AnnotationStyle = serde_json::from_str(&json_custom).unwrap();
+    assert_eq!(back_custom.font_family, FontChoice::custom("Times New Roman"));
+
+    // Updating font via AnnotationMessage mutates active Text tool preset.
+    let mut ann_state = AnnotationState::default();
+    ann_state.update(AnnotationMessage::SelectTool(ToolId::Text));
+    ann_state.update(AnnotationMessage::SetFontFamily(FontChoice::custom("Georgia")));
+    assert_eq!(
+        ann_state.style_for(ToolId::Text).font_family,
+        FontChoice::custom("Georgia")
+    );
+}
+
+#[test]
+fn outline_inserts_under_matching_page_renames_and_reorders_within_same_page() {
+    use crate::app::update::input::{insert_outline_item_by_page, reorder_outline_within_page};
+
+    let mut outline = vec![
+        engine::OutlineItem {
+            title: "Ch1".into(),
+            depth: 0,
+            page: Some(0),
+            top: None,
+        },
+        engine::OutlineItem {
+            title: "Ch2".into(),
+            depth: 0,
+            page: Some(2),
+            top: None,
+        },
+        engine::OutlineItem {
+            title: "Ch3".into(),
+            depth: 0,
+            page: Some(5),
+            top: None,
+        },
+    ];
+
+    // Adding a bookmark on page 2 inserts directly beneath Ch2 (index 2), NOT at the end.
+    let idx_a = insert_outline_item_by_page(
+        &mut outline,
+        engine::OutlineItem {
+            title: "Note A".into(),
+            depth: 0,
+            page: Some(2),
+            top: None,
+        },
+    );
+    assert_eq!(idx_a, 2);
+    assert_eq!(outline[2].title, "Note A");
+    assert_eq!(outline[3].title, "Ch3");
+
+    // Adding another bookmark on page 2 inserts right beneath Note A.
+    let idx_b = insert_outline_item_by_page(
+        &mut outline,
+        engine::OutlineItem {
+            title: "Note B".into(),
+            depth: 0,
+            page: Some(2),
+            top: None,
+        },
+    );
+    assert_eq!(idx_b, 3);
+
+    // Reordering within the same page succeeds; crossing to another page is refused.
+    assert!(reorder_outline_within_page(&mut outline, 3, 2));
+    assert_eq!(outline[2].title, "Note B");
+    assert_eq!(outline[3].title, "Note A");
+    assert!(!reorder_outline_within_page(&mut outline, 2, 0));
+
+    // Live rename flow in App updates the bookmark title and marks outline dirty.
+    let (mut app, _) = App::boot(Options::default());
+    app.open(fixture_path());
+    settle(&mut app, |a| a.document().is_some());
+    app.apply_outline_update(outline);
+    let _ = app.update(Message::OutlineRenameStart(2));
+    let _ = app.update(Message::OutlineRenameInput("Renamed Note B".into()));
+    let _ = app.update(Message::OutlineRenameCommit);
+    assert_eq!(app.document().unwrap().outline[2].title, "Renamed Note B");
+    assert!(app.tab.outline_dirty);
+}
+
+#[test]
+fn highlight_preset_colors_customizable_via_hsv_hex_and_reset() {
+    let (mut app, _) = App::boot(Options::default());
+    let orig = app.highlight_colors[0];
+    let _ = app.update(Message::SelectHighlightPresetSlot(0));
+    assert_eq!(app.highlight_editor_slot, Some(0));
+
+    let _ = app.update(Message::HighlightPresetHexInput {
+        index: 0,
+        hex: "#12AB34".into(),
+    });
+    assert_ne!(app.highlight_colors[0], orig);
+    assert_eq!(
+        crate::annotation::color::rgba_to_hex(app.highlight_colors[0]),
+        "#12AB34"
+    );
+
+    let _ = app.update(Message::SetHighlightPresetHsv {
+        index: 1,
+        h: 210.0,
+        s: 0.8,
+        v: 0.9,
+    });
+    assert_ne!(
+        app.highlight_colors[1],
+        crate::preferences::DEFAULT_HIGHLIGHT_COLORS[1]
+    );
+
+    let _ = app.update(Message::ResetHighlightPresetColors);
+    assert_eq!(
+        app.highlight_colors,
+        crate::preferences::DEFAULT_HIGHLIGHT_COLORS
+    );
+}

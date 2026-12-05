@@ -1,16 +1,18 @@
 //! Core annotation data types, decoupled from UI theme colors.
 
+use std::collections::HashSet;
+use std::fmt;
 use std::num::NonZeroUsize;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use iced::Size;
 use iced::advanced::graphics::text::Paragraph;
 use iced::advanced::text::{self as iced_text, Paragraph as _};
 use lru::LruCache;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::bbox::ScaleTransform;
-use super::bubble::{BubbleTail, layout_bubble_cached};
+use super::bubble::{BubbleTail, layout_bubble_with_font};
 pub use super::color::{PRESET_COLORS, rgba_with_opacity};
 use super::geometry::{NormPoint, PageView, PaperFrame, VisPoint, VisRect};
 use super::tool::ToolId;
@@ -18,9 +20,184 @@ use crate::engine::NormalizedCrop;
 
 const TEXT_LAYOUT_CACHE_CAP: usize = 256;
 
+static INTERNED_FONTS: LazyLock<Mutex<HashSet<&'static str>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Pools a font family string into a process-lifetime `&'static str` so
+/// [`AnnotationStyle`] stays `Copy` and feeds `iced::Font::with_name` directly.
+pub fn intern_font_name(name: &str) -> &'static str {
+    let trimmed = name.trim();
+    if let Ok(mut set) = INTERNED_FONTS.lock() {
+        if let Some(&existing) = set.get(trimmed) {
+            return existing;
+        }
+        let leaked: &'static str = Box::leak(trimmed.to_owned().into_boxed_str());
+        set.insert(leaked);
+        leaked
+    } else {
+        Box::leak(trimmed.to_owned().into_boxed_str())
+    }
+}
+
+/// Optional font family override for text/bubble/margin-note annotations.
+/// `None` resolves to the platform's default UI font (`crate::ui::font()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct FontChoice(pub Option<&'static str>);
+
+impl FontChoice {
+    pub const DEFAULT: Self = Self(None);
+
+    pub fn custom(name: &str) -> Self {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            Self::DEFAULT
+        } else {
+            Self(Some(intern_font_name(trimmed)))
+        }
+    }
+
+    pub const fn is_default(&self) -> bool {
+        self.0.is_none()
+    }
+
+    #[allow(dead_code)]
+    pub const fn family_name(self) -> Option<&'static str> {
+        self.0
+    }
+
+    pub fn to_iced_font(self) -> iced::Font {
+        match self.0 {
+            Some(name) => iced::Font::with_name(name),
+            None => crate::ui::font(),
+        }
+    }
+
+    pub fn to_iced_strong(self) -> iced::Font {
+        let base = self.to_iced_font();
+        iced::Font {
+            weight: if cfg!(target_os = "windows") {
+                iced::font::Weight::Semibold
+            } else {
+                iced::font::Weight::Bold
+            },
+            ..base
+        }
+    }
+
+    /// Friendly display label for UI dropdowns (localizes common Windows/macOS CJK font names).
+    pub fn display_label(self) -> &'static str {
+        match self.0 {
+            None => "默认字体",
+            Some("Microsoft YaHei UI") => "微软雅黑 UI",
+            Some("Microsoft YaHei") => "微软雅黑",
+            Some("SimSun") => "宋体 (SimSun)",
+            Some("NSimSun") => "新宋体 (NSimSun)",
+            Some("SimHei") => "黑体 (SimHei)",
+            Some("KaiTi") => "楷体 (KaiTi)",
+            Some("FangSong") => "仿宋 (FangSong)",
+            Some("DengXian") => "等线 (DengXian)",
+            Some("PingFang SC") => "苹方 (PingFang SC)",
+            Some("Songti SC") => "宋体 (Songti SC)",
+            Some("Heiti SC") => "黑体 (Heiti SC)",
+            Some("Kaiti SC") => "楷体 (Kaiti SC)",
+            Some(other) => other,
+        }
+    }
+}
+
+impl fmt::Display for FontChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.display_label())
+    }
+}
+
+impl Serialize for FontChoice {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            Some(name) => serializer.serialize_some(name),
+            None => serializer.serialize_none(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FontChoice {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Option::<String>::deserialize(deserializer)?;
+        Ok(match raw {
+            Some(name) => Self::custom(&name),
+            None => Self::DEFAULT,
+        })
+    }
+}
+
+/// Discovers installed system fonts via `iced`'s cross-platform `cosmic_text::fontdb`,
+/// prioritizing common CJK & Latin typography fonts at the top of the list.
+pub fn available_font_choices() -> &'static [FontChoice] {
+    static CHOICES: OnceLock<Vec<FontChoice>> = OnceLock::new();
+    CHOICES.get_or_init(|| {
+        const PREFERRED: &[&str] = &[
+            "Microsoft YaHei",
+            "Microsoft YaHei UI",
+            "SimSun",
+            "SimHei",
+            "KaiTi",
+            "FangSong",
+            "DengXian",
+            "PingFang SC",
+            "Songti SC",
+            "Heiti SC",
+            "Kaiti SC",
+            "Noto Sans SC",
+            "Noto Serif SC",
+            "Source Han Sans SC",
+            "Arial",
+            "Times New Roman",
+            "Georgia",
+            "Calibri",
+            "Cambria",
+            "Segoe UI",
+            "Verdana",
+            "Tahoma",
+            "Helvetica",
+            "Consolas",
+            "Courier New",
+        ];
+
+        let mut installed = HashSet::<String>::new();
+        if let Ok(mut fonts) = iced::advanced::graphics::text::font_system().write() {
+            for face in fonts.raw().db().faces() {
+                if let Some((name, _)) = face.families.first() {
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty() && !trimmed.starts_with('.') {
+                        installed.insert(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+
+        let mut list = vec![FontChoice::DEFAULT];
+        let mut seen = HashSet::<&'static str>::new();
+        for &pref in PREFERRED {
+            if installed.contains(pref) && seen.insert(pref) {
+                list.push(FontChoice(Some(pref)));
+            }
+        }
+        let mut extras: Vec<String> = installed
+            .into_iter()
+            .filter(|n| !seen.contains(n.as_str()))
+            .collect();
+        extras.sort_unstable();
+        for name in extras.into_iter().take(30) {
+            list.push(FontChoice::custom(&name));
+        }
+        list
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct TextLayoutKey {
     content: String,
+    font_family: FontChoice,
     font_q: i32,
     max_w_q: Option<i32>,
     line_h_q: i32,
@@ -171,6 +348,9 @@ pub struct AnnotationStyle {
     /// End cap style for `Shape::Arrow` (`Triangle` by default, keeping old JSON files compatible).
     #[serde(default = "default_end_cap")]
     pub end_cap: EndpointStyle,
+    /// Optional font family override for Text, Bubble, and MarginNote annotations.
+    #[serde(default, skip_serializing_if = "FontChoice::is_default")]
+    pub font_family: FontChoice,
 }
 
 impl AnnotationStyle {
@@ -190,6 +370,7 @@ impl AnnotationStyle {
             rect_border: RectBorderStyle::Normal,
             start_cap: EndpointStyle::None,
             end_cap: EndpointStyle::Triangle,
+            font_family: FontChoice::DEFAULT,
         }
     }
 
@@ -217,6 +398,7 @@ impl AnnotationStyle {
             rect_border: RectBorderStyle::Normal,
             start_cap: EndpointStyle::None,
             end_cap: EndpointStyle::Triangle,
+            font_family: FontChoice::DEFAULT,
         }
     }
 
@@ -236,6 +418,7 @@ impl AnnotationStyle {
             rect_border: RectBorderStyle::Normal,
             start_cap: EndpointStyle::None,
             end_cap: EndpointStyle::Triangle,
+            font_family: FontChoice::DEFAULT,
         }
     }
 
@@ -255,6 +438,7 @@ impl AnnotationStyle {
             rect_border: RectBorderStyle::Normal,
             start_cap: EndpointStyle::None,
             end_cap: EndpointStyle::Triangle,
+            font_family: FontChoice::DEFAULT,
         }
     }
 
@@ -274,6 +458,7 @@ impl AnnotationStyle {
             rect_border: RectBorderStyle::Normal,
             start_cap: EndpointStyle::None,
             end_cap: EndpointStyle::Triangle,
+            font_family: FontChoice::DEFAULT,
         }
     }
 
@@ -293,6 +478,7 @@ impl AnnotationStyle {
             rect_border: RectBorderStyle::Normal,
             start_cap: EndpointStyle::None,
             end_cap: EndpointStyle::Triangle,
+            font_family: FontChoice::DEFAULT,
         }
     }
 }
@@ -441,12 +627,13 @@ pub fn margin_note_card_layout(
     let min_w = m.font_px * 5.0 + m.pad_x * 2.0 + m.accent_bar;
     let card_w = (p1.x - p0.x).abs().max(min_w);
     let inner_w = (card_w - m.pad_x * 2.0 - m.accent_bar).max(m.font_px * 3.0);
-    let measured = measure_text_px(
+    let measured = measure_text_px_with_font(
         content,
         m.font_px,
         inner_w,
         m.line_height,
         style.paragraph_spacing,
+        style.font_family,
     );
     let min_h = (m.font_px * m.line_height * 2.0) + m.pad_y * 2.0;
     let card_h = (p1.y - p0.y)
@@ -521,6 +708,7 @@ pub struct PositionedParagraph<'a> {
 /// Splits `content` into `\n`-delimited paragraphs and lays them out with
 /// `line_height` (default `1.5` = 150%) within wrapped lines and
 /// `paragraph_spacing` (default `2.5` = 250%) baseline-to-baseline across paragraphs.
+#[allow(dead_code)]
 pub fn layout_text_paragraphs<'a>(
     content: &'a str,
     font_px: f32,
@@ -528,10 +716,29 @@ pub fn layout_text_paragraphs<'a>(
     line_height: f32,
     paragraph_spacing: f32,
 ) -> (Vec<PositionedParagraph<'a>>, Size) {
+    layout_text_paragraphs_with_font(
+        content,
+        font_px,
+        max_width,
+        line_height,
+        paragraph_spacing,
+        FontChoice::DEFAULT,
+    )
+}
+
+pub fn layout_text_paragraphs_with_font<'a>(
+    content: &'a str,
+    font_px: f32,
+    max_width: f32,
+    line_height: f32,
+    paragraph_spacing: f32,
+    font_family: FontChoice,
+) -> (Vec<PositionedParagraph<'a>>, Size) {
     let font_px = font_px.max(1.0);
     let line_h = line_height.max(1.0);
     let key = TextLayoutKey {
         content: content.to_owned(),
+        font_family,
         font_q: (font_px * 32.0).round() as i32,
         max_w_q: max_width
             .is_finite()
@@ -547,6 +754,7 @@ pub fn layout_text_paragraphs<'a>(
     } else {
         let line_px = font_px * line_h;
         let para_extra = (paragraph_spacing - line_h).max(0.0) * font_px;
+        let resolved_font = font_family.to_iced_font();
 
         let mut spans = Vec::new();
         let mut y = 0.0_f32;
@@ -579,7 +787,7 @@ pub fn layout_text_paragraphs<'a>(
                         bounds: Size::new(max_width.max(font_px), f32::INFINITY),
                         size: font_px.into(),
                         line_height: iced_text::LineHeight::Relative(line_h),
-                        font: crate::ui::font(),
+                        font: resolved_font,
                         align_x: iced_text::Alignment::Default,
                         align_y: iced::alignment::Vertical::Top,
                         shaping: iced_text::Shaping::Advanced,
@@ -623,6 +831,7 @@ pub fn layout_text_paragraphs<'a>(
 
 /// Measures rendered text size in logical pixels using the exact platform font,
 /// wrapping, line spacing, and paragraph spacing rules used by `render.rs`.
+#[allow(dead_code)]
 pub fn measure_text_px(
     content: &str,
     font_px: f32,
@@ -630,7 +839,33 @@ pub fn measure_text_px(
     line_height: f32,
     paragraph_spacing: f32,
 ) -> Size {
-    layout_text_paragraphs(content, font_px, max_width, line_height, paragraph_spacing).1
+    measure_text_px_with_font(
+        content,
+        font_px,
+        max_width,
+        line_height,
+        paragraph_spacing,
+        FontChoice::DEFAULT,
+    )
+}
+
+pub fn measure_text_px_with_font(
+    content: &str,
+    font_px: f32,
+    max_width: f32,
+    line_height: f32,
+    paragraph_spacing: f32,
+    font_family: FontChoice,
+) -> Size {
+    layout_text_paragraphs_with_font(
+        content,
+        font_px,
+        max_width,
+        line_height,
+        paragraph_spacing,
+        font_family,
+    )
+    .1
 }
 
 /// A single committed or preview annotation on a page.
@@ -782,12 +1017,13 @@ impl Annotation {
                 TextKind::Point => {
                     let tl = tf.norm_to_vis(*anchor);
                     let font_px = tf.stroke_px(self.style.font_size);
-                    let measured = measure_text_px(
+                    let measured = measure_text_px_with_font(
                         content,
                         font_px,
                         f32::INFINITY,
                         self.style.line_height,
                         self.style.paragraph_spacing,
+                        self.style.font_family,
                     );
                     VisRect::new(
                         tl.x,
@@ -807,7 +1043,13 @@ impl Annotation {
                 match *kind {
                     TextKind::Point => {
                         let tl = tf.norm_to_vis(*anchor);
-                        let layout = layout_bubble_cached(content, font_px, None, 0.0);
+                        let layout = layout_bubble_with_font(
+                            content,
+                            font_px,
+                            None,
+                            0.0,
+                            self.style.font_family,
+                        );
                         VisRect::new(
                             tl.x,
                             tl.y,
@@ -820,7 +1062,13 @@ impl Annotation {
                             VisRect::from_points(tf.norm_to_vis(*anchor), tf.norm_to_vis(end));
                         let w_px = raw.width() * tf.px_per_unit();
                         let h_px = raw.height() * tf.px_per_unit();
-                        let layout = layout_bubble_cached(content, font_px, Some(w_px), h_px);
+                        let layout = layout_bubble_with_font(
+                            content,
+                            font_px,
+                            Some(w_px),
+                            h_px,
+                            self.style.font_family,
+                        );
                         VisRect::new(
                             raw.x0,
                             raw.y0,

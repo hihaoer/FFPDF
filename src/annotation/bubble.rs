@@ -14,7 +14,7 @@ use iced::{Color, Point, Rectangle, Size};
 use lru::LruCache;
 use serde::{Deserialize, Serialize};
 
-use super::model::{AnnotationStyle, rgba_with_opacity};
+use super::model::{AnnotationStyle, FontChoice, rgba_with_opacity};
 use super::paths;
 use crate::ui::theme::Palette;
 
@@ -25,6 +25,7 @@ const BUBBLE_LAYOUT_CACHE_CAP: usize = 256;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct BubbleLayoutKey {
     content: String,
+    font_family: FontChoice,
     font_q: i32,
     max_w_q: Option<i32>,
     min_h_q: i32,
@@ -321,8 +322,25 @@ pub fn layout_bubble_cached(
     max_body_width: Option<f32>,
     min_body_height: f32,
 ) -> Arc<BubbleLayout> {
+    layout_bubble_with_font(
+        content,
+        font_px,
+        max_body_width,
+        min_body_height,
+        FontChoice::DEFAULT,
+    )
+}
+
+pub fn layout_bubble_with_font(
+    content: &str,
+    font_px: f32,
+    max_body_width: Option<f32>,
+    min_body_height: f32,
+    font_family: FontChoice,
+) -> Arc<BubbleLayout> {
     let key = BubbleLayoutKey {
         content: content.to_owned(),
+        font_family,
         font_q: (font_px.max(1.0) * 32.0).round() as i32,
         max_w_q: max_body_width
             .filter(|w| w.is_finite())
@@ -340,6 +358,7 @@ pub fn layout_bubble_cached(
         font_px,
         max_body_width,
         min_body_height,
+        font_family,
     ));
     if let Ok(mut cache) = BUBBLE_LAYOUT_CACHE.lock() {
         cache.put(key, computed.clone());
@@ -363,10 +382,11 @@ fn compute_bubble_layout(
     font_px: f32,
     max_body_width: Option<f32>,
     min_body_height: f32,
+    font_family: FontChoice,
 ) -> BubbleLayout {
     let m = BubbleMetrics::for_font(font_px);
-    let regular_font = crate::ui::font();
-    let strong_font = crate::ui::strong();
+    let regular_font = font_family.to_iced_font();
+    let strong_font = font_family.to_iced_strong();
     let inner_max_w = max_body_width
         .map(|w| (w - m.pad_x * 2.0).max(m.font_px * 2.5))
         .unwrap_or(f32::INFINITY);
@@ -695,11 +715,12 @@ pub fn draw_bubble(
 ) {
     let m = BubbleMetrics::for_font(font_px);
     let pal = BubblePalette::from_style(style);
-    let layout = layout_bubble_cached(
+    let layout = layout_bubble_with_font(
         content,
         font_px,
         fixed_width.then_some(body.width),
         body.height,
+        style.font_family,
     );
     let render_body = Rectangle::new(
         body.position(),
@@ -715,8 +736,8 @@ pub fn draw_bubble(
 
     draw_bubble_backdrop(frame, render_body, tail, font_px, style);
 
-    let regular_font = crate::ui::font();
-    let strong_font = crate::ui::strong();
+    let regular_font = style.font_family.to_iced_font();
+    let strong_font = style.font_family.to_iced_strong();
 
     for item in &layout.items {
         match item {

@@ -15,8 +15,8 @@ mod types;
 mod update;
 
 use types::{
-    AsyncJobs, InteractionState, LeaveAction, PendingEdit, PendingJob, PendingPrint, ToolbarHover,
-    UndoEntry, WindowRuntime,
+    AsyncJobs, EyedropperState, InteractionState, LeaveAction, PendingEdit, PendingJob,
+    PendingPrint, ToolbarHover, UndoEntry, WindowRuntime,
 };
 pub(crate) use types::{EditAnimation, EditKind, Opening, PageEditAnimation};
 pub use types::{
@@ -120,6 +120,14 @@ pub struct App {
     pub(crate) tab_overflow_hovered: bool,
     /// Short leave debounce deadline (`140ms`) so moving from the chevron into the dropdown never flickers.
     pub(crate) tab_overflow_close_at: Option<Instant>,
+    /// User-configurable 5 default highlight colors shown in text selection context menu.
+    pub highlight_colors: [[f32; 4]; 5],
+    /// Currently expanded highlight swatch index (`0..5`) in Settings dialog.
+    pub highlight_editor_slot: Option<usize>,
+    pub highlight_editor_hex: String,
+    pub highlight_editor_hue: Option<f32>,
+    /// Active screen pixel eyedropper state.
+    pub eyedropper: Option<EyedropperState>,
 }
 
 /// Time window within which consecutive OS `FileDropped` events are treated as
@@ -309,6 +317,15 @@ impl App {
             tab_overflow_motion: Tween::cubic(0.0),
             tab_overflow_hovered: false,
             tab_overflow_close_at: None,
+            highlight_colors: if cfg!(test) {
+                crate::preferences::DEFAULT_HIGHLIGHT_COLORS
+            } else {
+                crate::preferences::load_highlight_colors()
+            },
+            highlight_editor_slot: None,
+            highlight_editor_hex: String::new(),
+            highlight_editor_hue: None,
+            eyedropper: None,
         };
 
         if !cfg!(test) {
@@ -948,6 +965,21 @@ impl App {
                 )) => Some(Message::TabDragRelease),
                 _ => None,
             }));
+        }
+
+        if self.sidebar.outline_drag.is_some() {
+            subscriptions.push(iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )) => Some(Message::OutlineDragRelease),
+                _ => None,
+            }));
+        }
+
+        if self.eyedropper.is_some() {
+            subscriptions.push(
+                iced::time::every(Duration::from_millis(33)).map(|_| Message::EyedropperTick),
+            );
         }
 
         if self.toast.is_some()

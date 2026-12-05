@@ -15,6 +15,15 @@ pub const MAX_RECENT_FILES: usize = 10;
 const VALID_EXPORT_SCALES: [f32; 4] = [1.0, 1.5, 2.0, 3.0];
 const VALID_EXPORT_QUALITIES: [u8; 3] = [60, 75, 90];
 
+/// Default 5 highlight preset swatches (Yellow, Sky Blue, Rose Pink, Mint Green, Coral Red).
+pub const DEFAULT_HIGHLIGHT_COLORS: [[f32; 4]; 5] = [
+    [0.992, 0.878, 0.278, 1.0],
+    [0.376, 0.647, 0.980, 1.0],
+    [0.976, 0.659, 0.831, 1.0],
+    [0.525, 0.937, 0.675, 1.0],
+    [0.988, 0.647, 0.647, 1.0],
+];
+
 /// PDF page font rendering preference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -523,6 +532,40 @@ fn write_hidden_preferences(path: &Path, prefs: HiddenPreferences) -> io::Result
     write_json_file(path, &prefs)
 }
 
+fn sanitize_highlight_colors(mut colors: [[f32; 4]; 5]) -> [[f32; 4]; 5] {
+    for (slot, default) in colors.iter_mut().zip(DEFAULT_HIGHLIGHT_COLORS) {
+        if slot.iter().take(3).any(|c| !c.is_finite()) {
+            *slot = default;
+        } else {
+            slot[0] = slot[0].clamp(0.0, 1.0);
+            slot[1] = slot[1].clamp(0.0, 1.0);
+            slot[2] = slot[2].clamp(0.0, 1.0);
+            slot[3] = 1.0;
+        }
+    }
+    colors
+}
+
+pub fn load_highlight_colors() -> [[f32; 4]; 5] {
+    config_path("highlight_colors.json")
+        .ok()
+        .and_then(|path| read_highlight_colors(&path))
+        .unwrap_or(DEFAULT_HIGHLIGHT_COLORS)
+}
+
+pub fn save_highlight_colors(colors: &[[f32; 4]; 5]) -> io::Result<()> {
+    write_highlight_colors(&config_path("highlight_colors.json")?, colors)
+}
+
+fn read_highlight_colors(path: &Path) -> Option<[[f32; 4]; 5]> {
+    read_json_file::<[[f32; 4]; 5]>(path).map(sanitize_highlight_colors)
+}
+
+fn write_highlight_colors(path: &Path, colors: &[[f32; 4]; 5]) -> io::Result<()> {
+    let cleaned = sanitize_highlight_colors(*colors);
+    write_json_file(path, &cleaned)
+}
+
 fn clean_recent_path(path: PathBuf) -> PathBuf {
     let resolved = if path.is_absolute() {
         path
@@ -849,6 +892,20 @@ mod tests {
             .map(super::WindowPreferences::sanitized)
             .unwrap();
         assert_eq!(loaded, saved);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn highlight_colors_roundtrip_and_sanitize() {
+        let root = std::env::temp_dir().join(format!("ffpdf-hl-colors-{}", std::process::id()));
+        let path = root.join("highlight_colors.json");
+        let mut custom = super::DEFAULT_HIGHLIGHT_COLORS;
+        custom[0] = [0.1, 0.5, 0.9, 0.3];
+        custom[1] = [f32::NAN, 0.2, 0.3, 1.0];
+        super::write_highlight_colors(&path, &custom).unwrap();
+        let loaded = super::read_highlight_colors(&path).unwrap();
+        assert_eq!(loaded[0], [0.1, 0.5, 0.9, 1.0]);
+        assert_eq!(loaded[1], super::DEFAULT_HIGHLIGHT_COLORS[1]);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

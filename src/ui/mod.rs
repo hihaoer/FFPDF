@@ -534,6 +534,62 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
         layers = layers.push(dialog::view(app, size));
     }
 
+    if let Some(eye) = app.eyedropper {
+        let swatch_color = crate::annotation::color::rgba_to_color(eye.preview);
+        let hex = crate::annotation::color::rgba_to_hex(eye.preview);
+        let ring = theme::swatch_ring(palette);
+        let preview_box = container(space().width(20).height(20)).style(move |_| container::Style {
+            background: Some(swatch_color.into()),
+            border: iced::Border {
+                color: ring,
+                width: 1.0,
+                radius: border::radius(5.0),
+            },
+            ..container::Style::default()
+        });
+        let cancel_btn = button(
+            text(app.language.pick("取消", "Cancel"))
+                .size(11.5)
+                .color(palette.text),
+        )
+        .padding([3, 8])
+        .on_press(Message::CancelEyedropper)
+        .style(move |_, status| theme::ghost_button(palette, status, false));
+        let banner = container(
+            row![
+                Icon::Pipette.view(14.0, palette.accent),
+                preview_box,
+                text(hex)
+                    .size(12)
+                    .font(strong())
+                    .color(palette.text),
+                text(app.language.pick(
+                    "移动鼠标到屏幕任意位置，左键拾取 · Esc 取消",
+                    "Move cursor anywhere on screen, left-click to pick · Esc to cancel",
+                ))
+                .size(11.5)
+                .color(palette.muted),
+                cancel_btn,
+            ]
+            .spacing(8)
+            .align_y(Center),
+        )
+        .padding([7, 12])
+        .style(move |_| theme::solid_capsule(palette));
+
+        layers = layers.push(
+            container(banner)
+                .width(Fill)
+                .height(Fill)
+                .align_x(Center)
+                .align_y(iced::Top)
+                .padding(Padding {
+                    top: 14.0,
+                    ..Padding::ZERO
+                }),
+        );
+    }
+
     if !app.immersive
         && !app.presenting()
         && let Some(menu) = &app.context_menu

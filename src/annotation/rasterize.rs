@@ -21,11 +21,12 @@ use resvg::tiny_skia::{
     StrokeDash, Transform,
 };
 
-use super::bubble::{BubbleMetrics, BubblePalette, BubbleTail, LaidOutItem, layout_bubble_cached};
+use super::bubble::{BubbleMetrics, BubblePalette, BubbleTail, LaidOutItem, layout_bubble_with_font};
 use super::geometry::{PaperFrame, VisPoint};
 use super::model::{
     Annotation, RectBorderStyle, Shape, StrokePattern, TextKind, TextMarkupKind,
-    layout_text_paragraphs, margin_note_card_layout, margin_note_leader, rgba_with_opacity,
+    layout_text_paragraphs_with_font, margin_note_card_layout, margin_note_leader,
+    rgba_with_opacity,
 };
 use super::paths;
 
@@ -705,16 +706,17 @@ fn draw_single_annotation(
             }
             let font_px = tf.stroke_px(style.font_size).max(1.0);
             let line_h = style.line_height.max(1.0);
-            let font = crate::ui::font();
+            let font = style.font_family.to_iced_font();
             match *kind {
                 TextKind::Point => {
                     let pos = tf.norm_to_screen(*anchor);
-                    let (paragraphs, _) = layout_text_paragraphs(
+                    let (paragraphs, _) = layout_text_paragraphs_with_font(
                         content,
                         font_px,
                         f32::INFINITY,
                         line_h,
                         style.paragraph_spacing,
+                        style.font_family,
                     );
                     for para in paragraphs {
                         if para.text.is_empty() {
@@ -742,12 +744,13 @@ fn draw_single_annotation(
                         (p1.x - p0.x).abs().max(font_px),
                         (p1.y - p0.y).abs().max(font_px * line_h),
                     );
-                    let (paragraphs, _) = layout_text_paragraphs(
+                    let (paragraphs, _) = layout_text_paragraphs_with_font(
                         content,
                         font_px,
                         size.width,
                         line_h,
                         style.paragraph_spacing,
+                        style.font_family,
                     );
                     let clip = Rectangle::new(Point::new(tl.x - ox, tl.y - oy), size);
                     for para in paragraphs {
@@ -914,13 +917,14 @@ fn draw_single_annotation(
             }
 
             if !content.is_empty() {
-                let font = crate::ui::font();
-                let (paragraphs, _) = layout_text_paragraphs(
+                let font = style.font_family.to_iced_font();
+                let (paragraphs, _) = layout_text_paragraphs_with_font(
                     content,
                     m.font_px,
                     text_rect.width,
                     m.line_height,
                     style.paragraph_spacing,
+                    style.font_family,
                 );
                 let clip = Rectangle::new(
                     Point::new(text_rect.x - ox, text_rect.y - oy),
@@ -963,11 +967,12 @@ fn draw_bubble_to_pixmap(
 ) {
     let m = BubbleMetrics::for_font(font_px);
     let pal = BubblePalette::from_style(style);
-    let layout = layout_bubble_cached(
+    let layout = layout_bubble_with_font(
         content,
         font_px,
         fixed_width.then_some(body.width),
         body.height,
+        style.font_family,
     );
     let render_body = Rectangle::new(
         body.position(),
@@ -1011,8 +1016,8 @@ fn draw_bubble_to_pixmap(
         pixmap.stroke_path(&main_path, &paint_for(pal.border), &stroke, xform, None);
     }
 
-    let regular_font = crate::ui::font();
-    let strong_font = crate::ui::strong();
+    let regular_font = style.font_family.to_iced_font();
+    let strong_font = style.font_family.to_iced_strong();
     for item in &layout.items {
         match item {
             LaidOutItem::Text { text, pos } => {

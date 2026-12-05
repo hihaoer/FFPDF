@@ -31,6 +31,7 @@ use crate::ui::{file_drop, font, viewer::Viewer};
 
 pub const HEADER: f32 = 56.0;
 pub const FOOTER: f32 = 54.0;
+pub const OUTLINE_RENAME_FIELD: &str = "sidebar-outline-rename";
 
 pub fn header_height(style: theme::ChromeStyle) -> f32 {
     match style {
@@ -170,6 +171,12 @@ pub struct State {
     followed_page: Option<u32>,
     pub selected_sources: HashSet<u32>,
     pub selection_anchor: Option<u32>,
+    /// Active inline bookmark rename `(outline_index, draft_title)`.
+    pub editing_outline: Option<(usize, String)>,
+    /// Active within-page bookmark reorder drag `(source_index, hover_index)`.
+    pub outline_drag: Option<(usize, usize)>,
+    /// Tracks recent outline row click for double-click rename detection.
+    pub outline_last_click: Option<(usize, Instant)>,
 }
 
 impl Default for State {
@@ -192,6 +199,9 @@ impl Default for State {
             followed_page: None,
             selected_sources: HashSet::new(),
             selection_anchor: None,
+            editing_outline: None,
+            outline_drag: None,
+            outline_last_click: None,
         }
     }
 }
@@ -213,6 +223,9 @@ impl State {
         self.wheel = None;
         self.selected_sources.clear();
         self.selection_anchor = None;
+        self.editing_outline = None;
+        self.outline_drag = None;
+        self.outline_last_click = None;
         self.update_document(doc);
         self.offset = 0.0;
     }
@@ -228,6 +241,16 @@ impl State {
         self.followed_page = None;
         self.selected_sources.clear();
         self.selection_anchor = None;
+        self.editing_outline = None;
+        self.outline_drag = None;
+        self.outline_last_click = None;
+    }
+
+    /// Ensures the newly inserted outline row and its ancestor chain are expanded.
+    pub fn ensure_outline_visible(&mut self, index: usize) {
+        for idx in 0..=index {
+            self.expanded.insert(idx);
+        }
     }
 
     pub fn clear_page_selection(&mut self) {
@@ -1185,6 +1208,38 @@ fn outline_row<'a>(
     active: bool,
 ) -> Element<'a, Message> {
     let item = &doc.outline[index];
+    let indent = item.depth.min(8) as f32 * 12.0;
+
+    if let Some((editing_idx, draft)) = &state.editing_outline
+        && *editing_idx == index
+    {
+        let input = text_input(lang.pick("书签名称", "Bookmark title"), draft)
+            .id(iced::widget::Id::new(OUTLINE_RENAME_FIELD))
+            .on_input(Message::OutlineRenameInput)
+            .on_submit(Message::OutlineRenameCommit)
+            .size(theme::TEXT_SMALL)
+            .padding([3, 6])
+            .width(Fill)
+            .style(move |_, status| theme::input(palette, status));
+        let ok_btn = button(text("✓").size(12).color(palette.on_accent))
+            .padding([2, 6])
+            .on_press(Message::OutlineRenameCommit)
+            .style(move |_, status| theme::primary_button(palette, status));
+        let cancel_btn = button(text("×").size(12).color(palette.muted))
+            .padding([2, 5])
+            .on_press(Message::OutlineRenameCancel)
+            .style(move |_, status| theme::ghost_button(palette, status, false));
+        return container(
+            row![space().width(indent + 18.0), input, ok_btn, cancel_btn]
+                .spacing(4)
+                .align_y(Center),
+        )
+        .width(Fill)
+        .height(OUTLINE_ROW)
+        .padding([0, 4])
+        .align_y(Center)
+        .into();
+    }
 
     let disclosure: Element<'a, Message> = if has_children(doc, index) {
         let icon = if state.expanded.contains(&index) {
@@ -1230,27 +1285,240 @@ fn outline_row<'a>(
         tooltip::Position::Left,
     );
 
-    row![
-        button(
-            row![
-                space().width(item.depth.min(8) as f32 * 12.0),
-                disclosure,
-                label,
-            ]
+    let dragging_here = state
+        .outline_drag
+        .is_some_and(|(from, _)| from == index);
+    let drop_line = state.outline_drag.and_then(|(from, hover)| {
+        if hover == index && from != index {
+            Some(if from < index {
+                DropIndicator::Bottom
+            } else {
+                DropIndicator::Top
+            })
+        } else {
+            None
+        }
+    });
+
+    let inner = button(
+        row![space().width(indent), disclosure, label]
             .push(number)
             .spacing(6)
             .align_y(Center),
-        )
-        .padding([0, 6])
-        .width(Fill)
-        .height(OUTLINE_ROW)
-        .on_press_maybe(item.page.map(|_| Message::GoToOutline(index)))
-        .style(move |_, status| theme::row_button(palette, status, active)),
-        remove_btn,
-    ]
-    .spacing(2)
-    .align_y(Center)
-    .into()
+    )
+    .padding([0, 6])
+    .width(Fill)
+    .height(OUTLINE_ROW)
+    .style(move |_, status| {
+        let mut st = theme::row_button(palette, status, active || dragging_here);
+        if dragging_here {
+            st.border.color = palette.accent;
+            st.border.width = 1.0;
+        }
+        st
+    });
+
+    let interactive_row = Element::new(OutlineRowInteractive {
+        content: inner.into(),
+        index,
+        is_dragging_any: state.outline_drag.is_some(),
+        drop_line,
+        accent: palette.accent,
+    });
+
+    row![interactive_row, remove_btn]
+        .spacing(2)
+        .align_y(Center)
+        .into()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropIndicator {
+    Top,
+    Bottom,
+}
+
+#[derive(Default)]
+struct OutlineRowDragState {
+    press_origin: Option<Point>,
+    started_drag: bool,
+}
+
+struct OutlineRowInteractive<'a> {
+    content: Element<'a, Message>,
+    index: usize,
+    is_dragging_any: bool,
+    drop_line: Option<DropIndicator>,
+    accent: Color,
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for OutlineRowInteractive<'_> {
+    fn tag(&self) -> widget::tree::Tag {
+        widget::tree::Tag::of::<OutlineRowDragState>()
+    }
+
+    fn state(&self) -> widget::tree::State {
+        widget::tree::State::new(OutlineRowDragState::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Fill, Length::Fixed(OUTLINE_ROW))
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        // Forward to child first so disclosure chevron clicks still work normally.
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        if shell.is_event_captured() {
+            return;
+        }
+        let state = tree.state.downcast_mut::<OutlineRowDragState>();
+        let bounds = layout.bounds();
+
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(pos) = cursor.position()
+                    && bounds.contains(pos)
+                {
+                    state.press_origin = Some(pos);
+                    state.started_drag = false;
+                    shell.capture_event();
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if let Some(origin) = state.press_origin
+                    && !state.started_drag
+                    && origin.distance(*position) > 4.0
+                {
+                    state.started_drag = true;
+                    shell.publish(Message::OutlineDragStart(self.index));
+                }
+                if self.is_dragging_any && bounds.contains(*position) {
+                    shell.publish(Message::OutlineDragHover(self.index));
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if let Some(_origin) = state.press_origin.take() {
+                    let was_drag = std::mem::take(&mut state.started_drag);
+                    if !was_drag && cursor.is_over(bounds) {
+                        shell.publish(Message::OutlineRowPressed(self.index));
+                    }
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                if let Some(pos) = cursor.position()
+                    && bounds.contains(pos)
+                {
+                    shell.publish(Message::OutlineRowRightClicked {
+                        index: self.index,
+                        window_at: pos,
+                    });
+                    shell.capture_event();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+        if let Some(indicator) = self.drop_line {
+            let bounds = layout.bounds();
+            let y = match indicator {
+                DropIndicator::Top => bounds.y,
+                DropIndicator::Bottom => bounds.y + bounds.height - 2.0,
+            };
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: Rectangle::new(Point::new(bounds.x + 4.0, y), Size::new((bounds.width - 8.0).max(4.0), 2.0)),
+                    border: border::rounded(1.0),
+                    ..renderer::Quad::default()
+                },
+                self.accent,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        if self.is_dragging_any {
+            return mouse::Interaction::Grabbing;
+        }
+        let inner = self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        );
+        if inner != mouse::Interaction::None {
+            inner
+        } else if cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::None
+        }
+    }
 }
 
 fn pages_view(app: &App, width: f32) -> Element<'_, Message> {

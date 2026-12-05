@@ -302,4 +302,156 @@ impl App {
             }
         }
     }
+
+    pub(super) fn handle_select_highlight_preset_slot(&mut self, index: usize) {
+        if index >= self.highlight_colors.len() {
+            return;
+        }
+        if self.highlight_editor_slot == Some(index) {
+            self.highlight_editor_slot = None;
+            self.highlight_editor_hex.clear();
+            self.highlight_editor_hue = None;
+        } else {
+            self.highlight_editor_slot = Some(index);
+            self.highlight_editor_hex =
+                crate::annotation::color::rgba_to_hex(self.highlight_colors[index]);
+            self.highlight_editor_hue = None;
+        }
+    }
+
+    pub(super) fn handle_set_highlight_preset_hsv(
+        &mut self,
+        index: usize,
+        h: f32,
+        s: f32,
+        v: f32,
+    ) {
+        if index >= self.highlight_colors.len() {
+            return;
+        }
+        let rgba = crate::annotation::color::hsv_to_rgb(h, s, v);
+        self.highlight_colors[index] = rgba;
+        self.highlight_editor_slot = Some(index);
+        self.highlight_editor_hue = Some(h.rem_euclid(360.0));
+        self.highlight_editor_hex = crate::annotation::color::rgba_to_hex(rgba);
+        if !cfg!(test) {
+            let _ = crate::preferences::save_highlight_colors(&self.highlight_colors);
+        }
+    }
+
+    pub(super) fn handle_highlight_preset_hex_input(&mut self, index: usize, hex: String) {
+        if index >= self.highlight_colors.len() {
+            return;
+        }
+        self.highlight_editor_slot = Some(index);
+        self.highlight_editor_hex = hex.clone();
+        if let Some(rgba) = crate::annotation::color::parse_hex_color(&hex) {
+            self.highlight_colors[index] = rgba;
+            self.highlight_editor_hue = None;
+            if !cfg!(test) {
+                let _ = crate::preferences::save_highlight_colors(&self.highlight_colors);
+            }
+        }
+    }
+
+    pub(super) fn handle_reset_highlight_preset_colors(&mut self) {
+        self.highlight_colors = crate::preferences::DEFAULT_HIGHLIGHT_COLORS;
+        if let Some(slot) = self.highlight_editor_slot {
+            self.highlight_editor_hex =
+                crate::annotation::color::rgba_to_hex(self.highlight_colors[slot]);
+            self.highlight_editor_hue = None;
+        }
+        if !cfg!(test) {
+            let _ = crate::preferences::save_highlight_colors(&self.highlight_colors);
+        }
+    }
+
+    pub(super) fn handle_start_eyedropper(
+        &mut self,
+        target: crate::annotation::color::EyedropperTarget,
+    ) {
+        let initial = match target {
+            crate::annotation::color::EyedropperTarget::Annotation(
+                crate::annotation::color::ColorTarget::Stroke,
+            ) => self.tab.annotation.active_style().color,
+            crate::annotation::color::EyedropperTarget::Annotation(
+                crate::annotation::color::ColorTarget::Fill,
+            ) => self.tab.annotation.active_style().fill_color,
+            crate::annotation::color::EyedropperTarget::HighlightPreset(idx) => self
+                .highlight_colors
+                .get(idx)
+                .copied()
+                .unwrap_or(crate::preferences::DEFAULT_HIGHLIGHT_COLORS[0]),
+        };
+        let preview = native_window::sample_screen_pixel_at_cursor()
+            .map(|s| s.rgba)
+            .unwrap_or(initial);
+        self.eyedropper = Some(EyedropperState {
+            target,
+            preview,
+            armed: false,
+        });
+    }
+
+    pub(super) fn handle_eyedropper_tick(&mut self) {
+        let Some(mut state) = self.eyedropper else {
+            return;
+        };
+        let Some(sample) = native_window::sample_screen_pixel_at_cursor() else {
+            self.eyedropper = None;
+            self.notify(
+                self.language.pick(
+                    "当前平台暂不支持屏幕取色",
+                    "Screen eyedropper is not supported on this platform",
+                ),
+                Tone::Info,
+            );
+            return;
+        };
+        if sample.cancel_down {
+            self.eyedropper = None;
+            return;
+        }
+        state.preview = sample.rgba;
+        if !sample.left_down {
+            state.armed = true;
+            self.eyedropper = Some(state);
+            return;
+        }
+        if state.armed && sample.left_down {
+            self.eyedropper = None;
+            self.apply_eyedropper_color(state.target, sample.rgba);
+        } else {
+            self.eyedropper = Some(state);
+        }
+    }
+
+    pub(super) fn apply_eyedropper_color(
+        &mut self,
+        target: crate::annotation::color::EyedropperTarget,
+        rgba: [f32; 4],
+    ) {
+        match target {
+            crate::annotation::color::EyedropperTarget::Annotation(color_target) => {
+                let effect = self.tab.annotation.update(AnnotationMessage::SetColorFor {
+                    target: color_target,
+                    rgba,
+                });
+                if effect.recorded_edit {
+                    self.record_annotation_undo();
+                }
+            }
+            crate::annotation::color::EyedropperTarget::HighlightPreset(index) => {
+                if index < self.highlight_colors.len() {
+                    self.highlight_colors[index] = rgba;
+                    self.highlight_editor_slot = Some(index);
+                    self.highlight_editor_hex = crate::annotation::color::rgba_to_hex(rgba);
+                    self.highlight_editor_hue = None;
+                    if !cfg!(test) {
+                        let _ = crate::preferences::save_highlight_colors(&self.highlight_colors);
+                    }
+                }
+            }
+        }
+    }
 }

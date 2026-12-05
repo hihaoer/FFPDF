@@ -3,7 +3,8 @@
 //! Every surface draws from the [`Palette`] tokens below, so the two themes
 //! differ only in these values.
 
-use iced::widget::{button, container, scrollable, text_input};
+use iced::overlay::menu;
+use iced::widget::{button, container, pick_list as iced_pick_list, scrollable, text_input};
 use iced::{Background, Border, Color, Padding, Shadow, Vector, border, gradient};
 
 pub const EDGE: f32 = 20.0;
@@ -1233,6 +1234,52 @@ pub fn scroller(palette: Palette, status: scrollable::Status) -> scrollable::Sty
                 .width(1.0),
             shadow: Shadow::default(),
             icon: palette.muted,
+        },
+    }
+}
+
+pub fn pick_list(palette: Palette, status: iced_pick_list::Status) -> iced_pick_list::Style {
+    let active_border = match status {
+        iced_pick_list::Status::Hovered | iced_pick_list::Status::Opened { .. } => palette.accent,
+        iced_pick_list::Status::Active => palette.border,
+    };
+    let bg = match status {
+        iced_pick_list::Status::Hovered => palette.hover,
+        iced_pick_list::Status::Opened { .. } => palette.pressed,
+        iced_pick_list::Status::Active => palette.raised,
+    };
+    iced_pick_list::Style {
+        text_color: palette.text,
+        placeholder_color: palette.muted,
+        handle_color: palette.muted,
+        background: bg.into(),
+        border: Border {
+            color: active_border,
+            width: 1.0,
+            radius: border::radius(palette.radii().control),
+        },
+    }
+}
+
+pub fn pick_list_menu(palette: Palette) -> menu::Style {
+    menu::Style {
+        background: Color {
+            a: 1.0,
+            ..palette.surface
+        }
+        .into(),
+        border: Border {
+            color: palette.border,
+            width: 1.0,
+            radius: border::radius(palette.radii().card),
+        },
+        text_color: palette.text,
+        selected_text_color: palette.on_accent,
+        selected_background: palette.accent.into(),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, if palette.is_dark { 0.42 } else { 0.16 }),
+            offset: Vector::new(0.0, 6.0),
+            blur_radius: 18.0,
         },
     }
 }

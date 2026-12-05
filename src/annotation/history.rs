@@ -13,6 +13,7 @@ pub enum CoalesceKind {
     DashScale,
     FontSize,
     Opacity,
+    Color,
     Nudge,
 }
 

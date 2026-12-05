@@ -6,7 +6,8 @@
 use iced::keyboard;
 use iced::widget::canvas::{self, Frame, Geometry, LineCap, LineDash, LineJoin, Path, Stroke};
 use iced::widget::{
-    button, column, container, mouse_area, row, slider, space, text, text_editor, tooltip,
+    button, column, container, mouse_area, pick_list, row, slider, space, stack, text, text_editor,
+    tooltip,
 };
 use iced::{
     Border, Center, Color, Element, Fill, Length, Padding, Point, Rectangle, Size, Vector, border,
@@ -20,7 +21,10 @@ use crate::ui::theme::{self, Palette};
 use super::bubble::BubblePalette;
 use super::color::{self, ColorTarget, rgba_to_color, rgba_with_opacity};
 use super::interaction::TextEditTarget;
-use super::model::{EndpointStyle, LayerAction, RectBorderStyle, StrokePattern, measure_text_px};
+use super::model::{
+    EndpointStyle, FontChoice, LayerAction, RectBorderStyle, StrokePattern, available_font_choices,
+    measure_text_px_with_font,
+};
 use super::paths;
 use super::state::{AnnotationMessage, AnnotationState};
 use super::tool::{TOOL_REGISTRY, ToolCapabilities, ToolDescriptor, ToolId};
@@ -99,12 +103,13 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
             },
         ),
         None => {
-            let measured = measure_text_px(
+            let measured = measure_text_px_with_font(
                 &edit.content.text(),
                 font_px,
                 f32::INFINITY,
                 edit.style.line_height,
                 edit.style.paragraph_spacing,
+                edit.style.font_family,
             );
             let max_w = (size.width - pos.x - 16.0).max(96.0);
             let inner_w = (measured.width + font_px * 1.5).clamp(96.0, max_w);
@@ -160,7 +165,7 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
         })
         .size(font_px)
         .line_height(text::LineHeight::Relative(line_height))
-        .font(crate::ui::font())
+        .font(edit.style.font_family.to_iced_font())
         .wrapping(wrapping)
         .padding(pad)
         .width(editor_width)
@@ -176,20 +181,101 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
     let wrapped =
         mouse_area(field).on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured));
 
-    Some(
-        container(wrapped)
-            .width(Fill)
-            .height(Fill)
-            .align_x(iced::Left)
-            .align_y(iced::Top)
-            .padding(Padding {
-                top,
-                left,
-                right: 0.0,
-                bottom: 0.0,
-            })
-            .into(),
+    let editor_layer = container(wrapped)
+        .width(Fill)
+        .height(Fill)
+        .align_x(iced::Left)
+        .align_y(iced::Top)
+        .padding(Padding {
+            top,
+            left,
+            right: 0.0,
+            bottom: 0.0,
+        });
+
+    const BAR_W: f32 = 248.0;
+    const BAR_H: f32 = 34.0;
+    const BAR_GAP: f32 = 8.0;
+    let bar_left = left.clamp(8.0, (size.width - BAR_W - 8.0).max(8.0));
+    let est_editor_h = match area_size {
+        Some(box_size) => box_size.height.max(font_px * 1.4) + pad * 2.0,
+        None => font_px * line_height + pad * 2.0 + 8.0,
+    };
+    let bar_top = if top >= BAR_H + BAR_GAP + 52.0 {
+        top - BAR_H - BAR_GAP
+    } else {
+        (top + est_editor_h + BAR_GAP).min((size.height - BAR_H - 8.0).max(8.0))
+    };
+
+    let format_bar = inline_text_format_bar(palette, lang, edit.style.font_family, edit.style.font_size);
+    let bar_layer = container(format_bar)
+        .width(Fill)
+        .height(Fill)
+        .align_x(iced::Left)
+        .align_y(iced::Top)
+        .padding(Padding {
+            top: bar_top,
+            left: bar_left,
+            right: 0.0,
+            bottom: 0.0,
+        });
+
+    Some(stack![editor_layer, bar_layer].width(Fill).height(Fill).into())
+}
+
+fn inline_text_format_bar<'a>(
+    palette: Palette,
+    lang: crate::i18n::Language,
+    current_font: FontChoice,
+    current_size: f32,
+) -> Element<'a, Message> {
+    let font_picker = pick_list(available_font_choices(), Some(current_font), |family| {
+        Message::Annotation(AnnotationMessage::SetFontFamily(family))
+    })
+    .text_size(11.5)
+    .padding([3, 7])
+    .width(126.0)
+    .style(move |_, status| theme::pick_list(palette, status))
+    .menu_style(move |_| theme::pick_list_menu(palette));
+
+    let dec_btn = button(text("−").size(12).color(palette.text))
+        .padding([2, 6])
+        .on_press(Message::Annotation(AnnotationMessage::SetFontSize(
+            (current_size - 1.0).max(9.0),
+        )))
+        .style(move |_, status| theme::ghost_button(palette, status, false));
+
+    let size_label = text(format!("{:.0}", current_size))
+        .size(11.5)
+        .color(palette.muted);
+
+    let inc_btn = button(text("+").size(12).color(palette.text))
+        .padding([2, 6])
+        .on_press(Message::Annotation(AnnotationMessage::SetFontSize(
+            (current_size + 1.0).min(72.0),
+        )))
+        .style(move |_, status| theme::ghost_button(palette, status, false));
+
+    let done_btn = button(
+        text(lang.pick("完成", "Done"))
+            .size(11.5)
+            .color(palette.on_accent),
     )
+    .padding([3, 8])
+    .on_press(Message::Annotation(AnnotationMessage::TextEditSubmit))
+    .style(move |_, status| theme::primary_button(palette, status));
+
+    let bar = container(
+        row![font_picker, dec_btn, size_label, inc_btn, done_btn]
+            .spacing(4)
+            .align_y(Center),
+    )
+    .padding([4, 6])
+    .style(move |_| theme::solid_capsule(palette));
+
+    mouse_area(bar)
+        .on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured))
+        .into()
 }
 
 /// Renders the right-hand vertical annotation rail and (when applicable) its
@@ -441,8 +527,9 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
     if capabilities.color {
         content = content.push(color::swatch_picker(
             palette,
+            lang,
             style.color,
-            &app.tab.annotation.color_palette.recent,
+            &app.tab.annotation.color_palette,
             ColorTarget::Stroke,
         ));
     }
@@ -511,6 +598,23 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
     }
 
     if let Some((min, max)) = capabilities.font_size {
+        let font_picker = column![
+            text(lang.pick("字体", "Font"))
+                .size(11)
+                .color(palette.muted),
+            pick_list(available_font_choices(), Some(style.font_family), |family| {
+                Message::Annotation(AnnotationMessage::SetFontFamily(family))
+            })
+            .text_size(12)
+            .padding([4, 8])
+            .width(Fill)
+            .style(move |_, status| theme::pick_list(palette, status))
+            .menu_style(move |_| theme::pick_list_menu(palette)),
+        ]
+        .spacing(4)
+        .width(Fill);
+        content = content.push(font_picker);
+
         let value_text = format!("{:.0} pt", style.font_size);
         content = content.push(property_slider(
             palette,
@@ -553,8 +657,9 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
         if style.fill_enabled {
             content = content.push(color::swatch_picker(
                 palette,
+                lang,
                 style.fill_color,
-                &app.tab.annotation.color_palette.recent,
+                &app.tab.annotation.color_palette,
                 ColorTarget::Fill,
             ));
         }

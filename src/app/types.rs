@@ -162,6 +162,15 @@ pub(super) struct PendingJob {
     pub(super) path: PathBuf,
 }
 
+/// Active screen eyedropper sampling session.
+#[derive(Debug, Clone, Copy)]
+pub struct EyedropperState {
+    pub target: crate::annotation::color::EyedropperTarget,
+    pub preview: [f32; 4],
+    /// Waits for the initiating mouse click to be released before arming confirmation.
+    pub armed: bool,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum LeaveChoice {
     Save,
@@ -289,9 +298,38 @@ pub enum Message {
     ToggleSidebar,
     ShowTab(sidebar::Tab),
     ToggleOutline(usize),
+    #[allow(dead_code)]
     GoToOutline(usize),
     AddCurrentPageOutline,
     RemoveOutlineItem(usize),
+    OutlineRowPressed(usize),
+    OutlineRowRightClicked {
+        index: usize,
+        window_at: Point,
+    },
+    #[cfg_attr(not(test), allow(dead_code))]
+    OutlineRenameStart(usize),
+    OutlineRenameInput(String),
+    OutlineRenameCommit,
+    OutlineRenameCancel,
+    OutlineDragStart(usize),
+    OutlineDragHover(usize),
+    OutlineDragRelease,
+    SelectHighlightPresetSlot(usize),
+    SetHighlightPresetHsv {
+        index: usize,
+        h: f32,
+        s: f32,
+        v: f32,
+    },
+    HighlightPresetHexInput {
+        index: usize,
+        hex: String,
+    },
+    ResetHighlightPresetColors,
+    StartEyedropper(crate::annotation::color::EyedropperTarget),
+    EyedropperTick,
+    CancelEyedropper,
     #[cfg_attr(not(test), allow(dead_code))]
     GoTo(u32),
     NavigateBack,

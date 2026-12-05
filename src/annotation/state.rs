@@ -16,14 +16,14 @@ use iced::widget::text_editor;
 
 use crate::engine::Granularity;
 
-use super::bubble::{BubbleMetrics, body_tl_for_tip, layout_bubble_cached};
+use super::bubble::{BubbleMetrics, body_tl_for_tip, layout_bubble_with_font};
 use super::color::{ColorPaletteState, ColorTarget};
 use super::geometry::{NormPoint, PageView, VisPoint, VisRect};
 use super::history::{AnnotationCommand, AnnotationHistory, CoalesceKind};
 use super::interaction::{ActiveDrag, ActiveTextEdit, MultiPointDraft, PageHit, TextEditTarget};
 use super::model::{
-    Annotation, AnnotationId, AnnotationStyle, EndpointStyle, LayerAction, PageSourceId,
-    RectBorderStyle, Shape, StrokePattern, TextKind, TextMarkupKind,
+    Annotation, AnnotationId, AnnotationStyle, EndpointStyle, FontChoice, LayerAction,
+    PageSourceId, RectBorderStyle, Shape, StrokePattern, TextKind, TextMarkupKind,
 };
 use super::pdf_sync::LoadedDocumentAnnotations;
 use super::rasterize::AnnotationExportSnapshot;
@@ -44,6 +44,17 @@ pub enum AnnotationMessage {
         target: ColorTarget,
         rgba: [f32; 4],
     },
+    ToggleCustomColor(ColorTarget),
+    SetColorHsv {
+        target: ColorTarget,
+        h: f32,
+        s: f32,
+        v: f32,
+    },
+    CustomHexInput {
+        target: ColorTarget,
+        hex: String,
+    },
     SetStrokeWidth(f32),
     SetCornerRadius(f32),
     SetStrokePattern(StrokePattern),
@@ -56,6 +67,7 @@ pub enum AnnotationMessage {
     SetOpacity(f32),
     ToggleFill(bool),
     SetFontSize(f32),
+    SetFontFamily(FontChoice),
     DeleteSelected,
     TextEditAction(text_editor::Action),
     TextEditSubmit,
@@ -763,7 +775,7 @@ impl AnnotationState {
         let tail = super::bubble::BubbleTail::default();
         let font_px = paper.stroke_px(style.font_size).max(1.0);
         let m = BubbleMetrics::for_font(font_px);
-        let layout = layout_bubble_cached("", font_px, None, 0.0);
+        let layout = layout_bubble_with_font("", font_px, None, 0.0, style.font_family);
         let tl_screen = body_tl_for_tip(tip_screen, layout.body_size, tail, m);
         self.selected = None;
         self.text_edit = Some(ActiveTextEdit {
@@ -804,7 +816,8 @@ impl AnnotationState {
         self.cancel_drag();
 
         let paper = view.paper_frame();
-        let style = AnnotationStyle::default_margin_note();
+        let mut style = AnnotationStyle::default_margin_note();
+        style.font_family = self.style_for(ToolId::Bubble).font_family;
         let margin_w = (margin_x1_norm - margin_x0_norm).max(0.12);
         let box_x0 = margin_x0_norm + margin_w * 0.08;
         let box_x1 = (margin_x1_norm - margin_w * 0.06).max(box_x0 + 0.08);
@@ -1173,12 +1186,13 @@ impl AnnotationState {
         let shape = if is_long {
             let wrap_w_vis = (aspect * 0.55).min(aspect * 0.9);
             let wrap_w_px = wrap_w_vis * tf.rect.height.max(1.0);
-            let measured = super::model::measure_text_px(
+            let measured = super::model::measure_text_px_with_font(
                 &normalized,
                 font_px,
                 wrap_w_px,
                 style.line_height,
                 style.paragraph_spacing,
+                style.font_family,
             );
             let h_vis = tf
                 .px_to_vis(measured.height.max(font_px * style.line_height))
@@ -1195,12 +1209,13 @@ impl AnnotationState {
                 content: normalized,
             }
         } else {
-            let measured = super::model::measure_text_px(
+            let measured = super::model::measure_text_px_with_font(
                 &normalized,
                 font_px,
                 f32::INFINITY,
                 style.line_height,
                 style.paragraph_spacing,
+                style.font_family,
             );
             let w_vis = tf.px_to_vis(measured.width).min(aspect * 0.9);
             let h_vis = tf.px_to_vis(measured.height).min(0.9);
@@ -1255,7 +1270,13 @@ impl AnnotationState {
                 {
                     let font_px = paper.stroke_px(edit.style.font_size).max(1.0);
                     let m = BubbleMetrics::for_font(font_px);
-                    let layout = layout_bubble_cached(&content, font_px, None, 0.0);
+                    let layout = layout_bubble_with_font(
+                        &content,
+                        font_px,
+                        None,
+                        0.0,
+                        edit.style.font_family,
+                    );
                     let tl_screen =
                         body_tl_for_tip(paper.norm_to_screen(tip), layout.body_size, tail, m);
                     paper.screen_to_norm(tl_screen)
@@ -1415,11 +1436,58 @@ impl AnnotationState {
             }
             AnnotationMessage::SetColorFor { target, rgba } => {
                 self.color_palette.active_target = target;
+                self.color_palette.hue_override = None;
+                self.color_palette.sync_hex_from(rgba);
                 self.color_palette.record_color(rgba);
                 effect.recorded_edit = match target {
                     ColorTarget::Stroke => self.mutate_active_style(None, |s| s.color = rgba),
                     ColorTarget::Fill => self.mutate_active_style(None, |s| s.fill_color = rgba),
                 };
+            }
+            AnnotationMessage::ToggleCustomColor(target) => {
+                if self.color_palette.custom_open == Some(target) {
+                    self.color_palette.custom_open = None;
+                } else {
+                    let current = match target {
+                        ColorTarget::Stroke => self.active_style().color,
+                        ColorTarget::Fill => self.active_style().fill_color,
+                    };
+                    self.color_palette.active_target = target;
+                    self.color_palette.custom_open = Some(target);
+                    self.color_palette.hue_override = None;
+                    self.color_palette.sync_hex_from(current);
+                }
+            }
+            AnnotationMessage::SetColorHsv { target, h, s, v } => {
+                let rgba = super::color::hsv_to_rgb(h, s, v);
+                self.color_palette.active_target = target;
+                self.color_palette.hue_override = Some(h.rem_euclid(360.0));
+                self.color_palette.sync_hex_from(rgba);
+                self.color_palette.record_color(rgba);
+                effect.recorded_edit = match target {
+                    ColorTarget::Stroke => {
+                        self.mutate_active_style(Some(CoalesceKind::Color), |st| st.color = rgba)
+                    }
+                    ColorTarget::Fill => {
+                        self.mutate_active_style(Some(CoalesceKind::Color), |st| {
+                            st.fill_color = rgba
+                        })
+                    }
+                };
+            }
+            AnnotationMessage::CustomHexInput { target, hex } => {
+                self.color_palette.active_target = target;
+                self.color_palette.hex_input = hex.clone();
+                if let Some(rgba) = super::color::parse_hex_color(&hex) {
+                    self.color_palette.hue_override = None;
+                    self.color_palette.record_color(rgba);
+                    effect.recorded_edit = match target {
+                        ColorTarget::Stroke => self.mutate_active_style(None, |s| s.color = rgba),
+                        ColorTarget::Fill => {
+                            self.mutate_active_style(None, |s| s.fill_color = rgba)
+                        }
+                    };
+                }
             }
             AnnotationMessage::SetStrokeWidth(width) => {
                 let caps = self.property_descriptor().map(|d| d.capabilities);
@@ -1494,6 +1562,10 @@ impl AnnotationState {
                 let clamped = size.clamp(range.0, range.1);
                 effect.recorded_edit = self
                     .mutate_active_style(Some(CoalesceKind::FontSize), |s| s.font_size = clamped);
+            }
+            AnnotationMessage::SetFontFamily(family) => {
+                effect.recorded_edit =
+                    self.mutate_active_style(None, |s| s.font_family = family);
             }
             AnnotationMessage::DeleteSelected => {
                 effect.recorded_edit = self.delete_selected();
