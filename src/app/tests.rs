@@ -5646,3 +5646,231 @@ fn highlight_preset_colors_customizable_via_hsv_hex_and_reset() {
         crate::preferences::DEFAULT_HIGHLIGHT_COLORS
     );
 }
+
+#[test]
+fn margin_note_four_way_anchors_leader_curve_and_highlight_resize() {
+    use crate::annotation::geometry::{NormPoint, PageView};
+    use crate::annotation::interaction::{PointerMods, SelectionHandle, hit_selection_handle};
+    use crate::annotation::model::{AnchorSide, Annotation, Shape, margin_note_card_layout, margin_note_leader_geometry};
+
+    // Legacy JSON without new fields deserializes cleanly.
+    let legacy = r#"{"id":1,"shape":{"MarginNote":{"quads":[[{"x":0.1,"y":0.2},{"x":0.4,"y":0.23}]],"box_a":{"x":0.7,"y":0.2},"box_b":{"x":0.95,"y":0.32},"content":"Note"}},"style":{"color":[0.95,0.6,0.1,1.0],"stroke_width":1.5,"opacity":1.0,"fill_enabled":false,"fill_color":[0.95,0.6,0.1,1.0],"font_size":11.5}}"#;
+    let parsed: Annotation = serde_json::from_str(legacy).unwrap();
+    let Shape::MarginNote {
+        control_points,
+        highlight_side,
+        box_side,
+        ..
+    } = &parsed.shape
+    else {
+        panic!("expected MarginNote");
+    };
+    assert!(control_points.is_empty());
+    assert_eq!(*highlight_side, AnchorSide::Auto);
+    assert_eq!(*box_side, AnchorSide::Auto);
+
+    let view = PageView::new(
+        Rectangle::new(Point::ORIGIN, Size::new(800.0, 1000.0)),
+        Size::new(800.0, 1000.0),
+        0,
+        engine::NormalizedCrop::FULL,
+    );
+    let paper = view.paper_frame();
+
+    let mut state = AnnotationState::default();
+    state.mode_open = true;
+    state.begin_margin_note(
+        0,
+        view,
+        vec![(NormPoint::new(0.10, 0.25), NormPoint::new(0.45, 0.28))],
+        0.70,
+        0.98,
+    );
+    state.update(AnnotationMessage::TextEditAction(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('X')),
+    ));
+    assert!(state.commit_text_edit());
+    let ann_id = state.selected_on(0).unwrap();
+    let ann = state.selected_annotation().unwrap().clone();
+
+    let Shape::MarginNote {
+        quads,
+        box_a,
+        box_b,
+        content,
+        control_points,
+        highlight_side,
+        box_side,
+    } = &ann.shape
+    else {
+        panic!("expected MarginNote");
+    };
+    let (card, _, _) = margin_note_card_layout(*box_a, *box_b, content, ann.style, paper);
+    let leader = margin_note_leader_geometry(
+        quads,
+        card,
+        control_points,
+        *highlight_side,
+        *box_side,
+        paper,
+    )
+    .unwrap();
+
+    // 1. Drag highlight-side leader endpoint to TOP of highlight region.
+    assert_eq!(
+        hit_selection_handle(&ann, paper.screen_to_vis(leader.start), paper, paper.page_points, false),
+        Some(SelectionHandle::MarginLeaderStart)
+    );
+    let hit_start = crate::annotation::state::make_page_hit(0, view, leader.start);
+    assert!(state.pointer_down_with_mods(hit_start, false, false, false).consumed);
+    let hl_top = Point::new(leader.highlight_bounds.center_x(), leader.highlight_bounds.y - 4.0);
+    state.pointer_drag_with_target(hl_top, view, None, PointerMods::default());
+    assert!(state.pointer_up().recorded_edit);
+
+    // 2. Drag box-side leader endpoint to BOTTOM of comment card.
+    let ann2 = state.selected_annotation().unwrap().clone();
+    let Shape::MarginNote {
+        quads,
+        box_a,
+        box_b,
+        content,
+        control_points,
+        highlight_side,
+        box_side,
+    } = &ann2.shape
+    else {
+        panic!("expected MarginNote");
+    };
+    assert_eq!(*highlight_side, AnchorSide::Top);
+    let (card, _, _) = margin_note_card_layout(*box_a, *box_b, content, ann2.style, paper);
+    let leader2 = margin_note_leader_geometry(
+        quads,
+        card,
+        control_points,
+        *highlight_side,
+        *box_side,
+        paper,
+    )
+    .unwrap();
+    let hit_end = crate::annotation::state::make_page_hit(0, view, leader2.end);
+    assert!(state.pointer_down_with_mods(hit_end, false, false, false).consumed);
+    let card_bottom = Point::new(card.center_x(), card.y + card.height + 6.0);
+    state.pointer_drag_with_target(card_bottom, view, None, PointerMods::default());
+    assert!(state.pointer_up().recorded_edit);
+
+    // 3. Insert a leader bend control point by dragging the `+` midpoint handle.
+    let ann3 = state.selected_annotation().unwrap().clone();
+    let Shape::MarginNote {
+        quads,
+        box_a,
+        box_b,
+        content,
+        control_points,
+        highlight_side,
+        box_side,
+    } = &ann3.shape
+    else {
+        panic!("expected MarginNote");
+    };
+    assert_eq!(*box_side, AnchorSide::Bottom);
+    let (card, _, _) = margin_note_card_layout(*box_a, *box_b, content, ann3.style, paper);
+    let leader3 = margin_note_leader_geometry(
+        quads,
+        card,
+        control_points,
+        *highlight_side,
+        *box_side,
+        paper,
+    )
+    .unwrap();
+    let mid = leader3.segment_midpoints()[0];
+    let hit_mid = crate::annotation::state::make_page_hit(0, view, mid);
+    assert!(state.pointer_down_with_mods(hit_mid, false, false, false).consumed);
+    state.pointer_drag_with_target(Point::new(mid.x, mid.y - 60.0), view, None, PointerMods::default());
+    assert!(state.pointer_up().recorded_edit);
+
+    let ann4 = state.selected_annotation().unwrap().clone();
+    let Shape::MarginNote { control_points, .. } = &ann4.shape else {
+        panic!("expected MarginNote");
+    };
+    assert_eq!(control_points.len(), 1);
+
+    // 4. Lengthen highlight quads via update_margin_highlight_quads.
+    state.update_margin_highlight_quads(
+        0,
+        ann_id,
+        vec![(NormPoint::new(0.10, 0.25), NormPoint::new(0.62, 0.28))],
+    );
+    let ann5 = state.selected_annotation().unwrap();
+    let Shape::MarginNote { quads, .. } = &ann5.shape else {
+        panic!("expected MarginNote");
+    };
+    assert!((quads[0].1.x - 0.62).abs() < 1e-4);
+}
+
+#[test]
+fn margin_note_only_widens_again_when_box_moved_outside_page() {
+    use crate::annotation::geometry::NormPoint;
+
+    let (mut app, _) = App::boot(Options::default());
+    app.open(fixture_path());
+    settle(&mut app, |a| a.document().is_some());
+    let orig_w = app.tab.viewer.size(0).width;
+
+    // 1. First margin note on an un-widened page widens the page once.
+    let _ = app.begin_margin_note_with_auto_expand(
+        0,
+        vec![(NormPoint::new(0.12, 0.20), NormPoint::new(0.45, 0.23))],
+    );
+    settle(&mut app, |a| a.jobs.pending_edit.is_none());
+    let widened_w = app.tab.viewer.size(0).width;
+    assert!(
+        widened_w > orig_w + 150.0,
+        "first margin note should widen page once: {orig_w} -> {widened_w}"
+    );
+    let _ = app.update(Message::Annotation(AnnotationMessage::TextEditAction(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('A')),
+    )));
+    let _ = app.update(Message::Annotation(AnnotationMessage::TextEditSubmit));
+
+    // 2. Adding a second margin note on the same page does NOT widen again.
+    let _ = app.begin_margin_note_with_auto_expand(
+        0,
+        vec![(NormPoint::new(0.12, 0.25), NormPoint::new(0.45, 0.28))],
+    );
+    assert!(app.jobs.pending_edit.is_none(), "second note must not trigger another page widen");
+    assert!((app.tab.viewer.size(0).width - widened_w).abs() < 0.5);
+    let _ = app.update(Message::Annotation(AnnotationMessage::TextEditAction(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('B')),
+    )));
+    let _ = app.update(Message::Annotation(AnnotationMessage::TextEditSubmit));
+    let (_, second_id) = app.tab.annotation.selected().unwrap();
+
+    // 3. Moving the second margin note card past the right edge of the page widens on demand.
+    let view = app.annotation_page_view(0).unwrap();
+    let paper = view.paper_frame();
+    let card_center = view.paper_vis_to_screen(
+        app.tab
+            .annotation
+            .selected_annotation()
+            .unwrap()
+            .visual_bounds(paper, paper.page_points)
+            .center(),
+    );
+    let _ = app.update(Message::Annotation(AnnotationMessage::ToggleMode));
+    let _ = app.update(Message::Viewer(Interaction::Pressed {
+        at: card_center,
+        granularity: engine::Granularity::Char,
+        extend: false,
+    }));
+    let _ = app.update(Message::Viewer(Interaction::Dragged {
+        at: Point::new(card_center.x + 260.0, card_center.y),
+    }));
+    let _ = app.update(Message::Viewer(Interaction::Released));
+    settle(&mut app, |a| a.jobs.pending_edit.is_none());
+    let final_w = app.tab.viewer.size(0).width;
+    assert!(
+        final_w > widened_w + 100.0,
+        "dragging margin note past page edge must widen on demand: {widened_w} -> {final_w} (note {second_id:?})"
+    );
+}

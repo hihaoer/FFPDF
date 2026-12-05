@@ -289,6 +289,19 @@ impl App {
                 if let Some((start, granularity)) = self.tab.annotation.text_highlight_drag() {
                     let pages = self.text_highlight_pages(start, at, granularity);
                     self.tab.annotation.update_text_highlight(pages);
+                } else if let Some((source, id, anchor_screen)) =
+                    self.tab.annotation.margin_highlight_drag()
+                {
+                    let pages = self.text_highlight_pages(
+                        anchor_screen,
+                        at,
+                        crate::engine::Granularity::Char,
+                    );
+                    if let Some((_, quads)) = pages.into_iter().find(|(s, _)| *s == source) {
+                        self.tab
+                            .annotation
+                            .update_margin_highlight_quads(source, id, quads);
+                    }
                 } else if self.tab.annotation.is_dragging() {
                     if let Some(source) = self.tab.annotation.dragging_source()
                         && let Some(origin_view) = self.annotation_page_view(source)
@@ -341,6 +354,9 @@ impl App {
                     self.gesture.annotation_space_held = false;
                     if outcome.recorded_edit {
                         self.record_annotation_undo();
+                    }
+                    if let Some((source, id)) = outcome.moved_or_resized {
+                        self.maybe_expand_page_for_overflow_annotation(source, id);
                     }
                     if outcome.focus_text_input {
                         return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);
@@ -618,7 +634,7 @@ impl App {
         }
     }
 
-    pub(super) fn begin_margin_note_with_auto_expand(
+    pub(in crate::app) fn begin_margin_note_with_auto_expand(
         &mut self,
         source: u32,
         quads: Vec<(
@@ -724,6 +740,86 @@ impl App {
             pending.after_expand_note = Some(pending_note);
         }
         Task::none()
+    }
+
+    /// Automatically widens the page on demand when the user moves or resizes a
+    /// margin note / text box / bubble card beyond the current page's horizontal edges,
+    /// keeping existing content and annotations pinned in place.
+    pub(super) fn maybe_expand_page_for_overflow_annotation(
+        &mut self,
+        source: u32,
+        id: crate::annotation::model::AnnotationId,
+    ) {
+        if self.document_busy() {
+            return;
+        }
+        let turns = self.tab.edits.current().rotation_of(source) % 4;
+        if turns != 0 {
+            return;
+        }
+        let Some(slot) = self.tab.viewer_order.slot_of(source) else {
+            return;
+        };
+        let Some(view) = self.annotation_page_view(source) else {
+            return;
+        };
+        let Some(ann) = self
+            .tab
+            .annotation
+            .page_annotations(source)
+            .and_then(|list| list.iter().find(|a| a.id == id))
+            .cloned()
+        else {
+            return;
+        };
+        if !matches!(
+            ann.shape,
+            crate::annotation::model::Shape::MarginNote { .. }
+                | crate::annotation::model::Shape::Text { .. }
+                | crate::annotation::model::Shape::Bubble { .. }
+        ) {
+            return;
+        }
+
+        let paper = view.paper_frame();
+        let bounds = ann.rotated_visual_bounds(paper, paper.page_points);
+        let aspect = paper.aspect().max(1e-4);
+        let min_x_norm = bounds.x0 / aspect;
+        let max_x_norm = bounds.x1 / aspect;
+
+        let crop = self
+            .tab
+            .edits
+            .current()
+            .crop_of(source)
+            .unwrap_or(engine::NormalizedCrop::FULL);
+        let span_x = (crop.x1 - crop.x0).max(engine::NormalizedCrop::MIN_SPAN);
+        let cur_w_pt = self.tab.viewer.size(slot).width.max(1.0);
+        let pt_per_norm = cur_w_pt / span_x;
+        let overflow_right_pt = (max_x_norm - crop.x1) * pt_per_norm;
+        let overflow_left_pt = (crop.x0 - min_x_norm) * pt_per_norm;
+        if overflow_right_pt <= 2.0 && overflow_left_pt <= 2.0 {
+            return;
+        }
+
+        const EXTRA_PAD_PT: f32 = 24.0;
+        let add_right = if overflow_right_pt > 2.0 {
+            ((overflow_right_pt + EXTRA_PAD_PT) / cur_w_pt).clamp(0.05, 1.50)
+        } else {
+            0.0
+        };
+        let add_left = if overflow_left_pt > 2.0 {
+            ((overflow_left_pt + EXTRA_PAD_PT) / cur_w_pt).clamp(0.05, 1.50)
+        } else {
+            0.0
+        };
+        let visual_expand =
+            engine::NormalizedCrop::from_bounds(-add_left, 0.0, 1.0 + add_right, 1.0);
+        let mut next = self.tab.edits.current().clone();
+        next.crop_slots(&[slot], visual_expand);
+        self.tab.crop = None;
+        self.tab.expand = None;
+        self.commit_edit_in_place(next);
     }
 
     pub(super) fn handle_go_to_outline(&mut self, index: usize) {

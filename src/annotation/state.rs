@@ -22,7 +22,7 @@ use super::geometry::{NormPoint, PageView, VisPoint, VisRect};
 use super::history::{AnnotationCommand, AnnotationHistory, CoalesceKind};
 use super::interaction::{ActiveDrag, ActiveTextEdit, MultiPointDraft, PageHit, TextEditTarget};
 use super::model::{
-    Annotation, AnnotationId, AnnotationStyle, EndpointStyle, FontChoice, LayerAction,
+    AnchorSide, Annotation, AnnotationId, AnnotationStyle, EndpointStyle, FontChoice, LayerAction,
     PageSourceId, RectBorderStyle, Shape, StrokePattern, TextKind, TextMarkupKind,
 };
 use super::pdf_sync::LoadedDocumentAnnotations;
@@ -99,6 +99,9 @@ pub struct PointerDownOutcome {
 pub struct PointerUpOutcome {
     pub recorded_edit: bool,
     pub focus_text_input: bool,
+    /// Set when a `Move` or `ResizeBox` drag committed on `(source, id)` so the
+    /// viewer can automatically widen the page if a note/text box overflowed.
+    pub moved_or_resized: Option<(PageSourceId, AnnotationId)>,
 }
 
 /// Application-owned state for the annotation subsystem.
@@ -536,9 +539,40 @@ impl AnnotationState {
                 | ActiveDrag::DragControlPoint { source, .. }
                 | ActiveDrag::DragVertex { source, .. }
                 | ActiveDrag::ResizeBubbleTail { source, .. }
-                | ActiveDrag::Rotate { source, .. },
+                | ActiveDrag::Rotate { source, .. }
+                | ActiveDrag::ResizeMarginHighlight { source, .. }
+                | ActiveDrag::DragMarginAnchor { source, .. },
             ) => Some(*source),
             Some(ActiveDrag::TextHighlight { .. }) | None => None,
+        }
+    }
+
+    pub fn margin_highlight_drag(&self) -> Option<(PageSourceId, AnnotationId, Point)> {
+        match &self.drag {
+            Some(ActiveDrag::ResizeMarginHighlight {
+                source,
+                id,
+                anchor_screen,
+                ..
+            }) => Some((*source, *id, *anchor_screen)),
+            _ => None,
+        }
+    }
+
+    pub fn update_margin_highlight_quads(
+        &mut self,
+        source: PageSourceId,
+        id: AnnotationId,
+        new_quads: Vec<(NormPoint, NormPoint)>,
+    ) {
+        if new_quads.is_empty() {
+            return;
+        }
+        if let Some(list) = self.annotations.get_mut(&source)
+            && let Some(slot) = list.iter_mut().find(|a| a.id == id)
+            && let Shape::MarginNote { quads, .. } = &mut slot.shape
+        {
+            *quads = new_quads;
         }
     }
 
@@ -869,6 +903,9 @@ impl AnnotationState {
                 quads,
                 box_a,
                 box_b,
+                control_points: Vec::new(),
+                highlight_side: AnchorSide::Auto,
+                box_side: AnchorSide::Auto,
             },
             style,
             page_rotation: view.rotation,
@@ -1294,11 +1331,17 @@ impl AnnotationState {
                 quads,
                 box_a,
                 box_b,
+                control_points,
+                highlight_side,
+                box_side,
             } => Shape::MarginNote {
                 quads,
                 box_a,
                 box_b,
                 content,
+                control_points,
+                highlight_side,
+                box_side,
             },
         };
         match edit.editing_id {

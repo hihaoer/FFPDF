@@ -14,8 +14,9 @@ use super::interaction::{
     TextEditTarget, bubble_tail_info, live_bubble_edit_rect, type_widget_info,
 };
 use super::model::{
-    Annotation, PageSourceId, RectBorderStyle, Shape, TextKind, TextMarkupKind,
-    margin_note_card_layout, margin_note_leader, rgba_with_opacity,
+    AnchorSide, Annotation, PageSourceId, RectBorderStyle, Shape, TextKind, TextMarkupKind,
+    anchor_point_on_rect, margin_note_card_layout, margin_note_highlight_handles,
+    margin_note_leader_geometry, rgba_with_opacity,
 };
 use super::paths;
 use super::state::AnnotationState;
@@ -133,12 +134,25 @@ pub fn draw_page_annotations<'a>(
                 quads,
                 box_a,
                 box_b,
+                control_points,
+                highlight_side,
+                box_side,
             } = &edit.target
             {
                 let live_text = edit.content.text();
                 view.with_canvas_transform(frame, |frame, paper| {
                     draw_margin_note(
-                        frame, quads, *box_a, *box_b, &live_text, edit.style, paper, false,
+                        frame,
+                        quads,
+                        *box_a,
+                        *box_b,
+                        control_points,
+                        *highlight_side,
+                        *box_side,
+                        &live_text,
+                        edit.style,
+                        paper,
+                        false,
                     );
                 });
             }
@@ -424,10 +438,89 @@ fn draw_selection_overlay_local(
         Shape::Rect { .. }
         | Shape::Ellipse { .. }
         | Shape::Freehand { .. }
-        | Shape::MarginNote { .. }
         | Shape::Image { .. } => {
             let bounds = ann.visual_bounds(tf, page_points);
             draw_eight_handle_box(frame, bounds, tf, outline_stroke);
+        }
+        Shape::MarginNote {
+            quads,
+            box_a,
+            box_b,
+            content,
+            control_points,
+            highlight_side,
+            box_side,
+        } => {
+            let bounds = ann.visual_bounds(tf, page_points);
+            draw_eight_handle_box(frame, bounds, tf, outline_stroke);
+            let (card, _, _) = margin_note_card_layout(*box_a, *box_b, content, ann.style, tf);
+
+            // Highlight span resize bar handles at leading & trailing edges.
+            if let Some((st, sb, et, eb)) = margin_note_highlight_handles(quads, tf) {
+                let draw_bar = |frame: &mut Frame, top: Point, bot: Point, knob_top: bool| {
+                    frame.stroke(
+                        &Path::line(top, bot),
+                        Stroke::default().with_width(2.0).with_color(SELECTION_BLUE),
+                    );
+                    let knob = if knob_top { top } else { bot };
+                    let dot = Path::circle(knob, 3.8);
+                    frame.fill(&dot, Color::WHITE);
+                    frame.stroke(
+                        &dot,
+                        Stroke::default().with_width(1.5).with_color(SELECTION_BLUE),
+                    );
+                };
+                draw_bar(frame, st, sb, true);
+                draw_bar(frame, et, eb, false);
+            }
+
+            if let Some(leader) = margin_note_leader_geometry(
+                quads,
+                card,
+                control_points,
+                *highlight_side,
+                *box_side,
+                tf,
+            ) {
+                // Subtle 4-way snap target hints on both highlight bounds and comment card.
+                for rect in [leader.highlight_bounds, card] {
+                    for side in AnchorSide::ALL_EXPLICIT {
+                        let p = anchor_point_on_rect(rect, side);
+                        let hint = Path::circle(p, 2.6);
+                        frame.fill(
+                            &hint,
+                            Color {
+                                a: 0.45,
+                                ..Color::WHITE
+                            },
+                        );
+                        frame.stroke(
+                            &hint,
+                            Stroke::default().with_width(0.9).with_color(Color {
+                                a: 0.55,
+                                ..TAIL_HANDLE_AMBER
+                            }),
+                        );
+                    }
+                }
+                // Virtual `+` midpoint handles along leader to add curve anchors.
+                for mid in leader.segment_midpoints() {
+                    draw_insert_anchor_handle(frame, mid);
+                }
+                // Existing interior curve control points.
+                for &cp in &leader.control_points {
+                    draw_control_point_handle(frame, cp);
+                }
+                // Draggable endpoint dots (highlight side & card side).
+                for pt in [leader.start, leader.end] {
+                    let dot = Path::circle(pt, 4.8);
+                    frame.fill(&dot, TAIL_HANDLE_AMBER);
+                    frame.stroke(
+                        &dot,
+                        Stroke::default().with_width(1.5).with_color(Color::WHITE),
+                    );
+                }
+            }
         }
         Shape::Highlight { quads, .. } => {
             let unit_px = tf.stroke_px(1.0);
@@ -1062,8 +1155,23 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
             box_a,
             box_b,
             content,
+            control_points,
+            highlight_side,
+            box_side,
         } => {
-            draw_margin_note(frame, quads, *box_a, *box_b, content, style, tf, true);
+            draw_margin_note(
+                frame,
+                quads,
+                *box_a,
+                *box_b,
+                control_points,
+                *highlight_side,
+                *box_side,
+                content,
+                style,
+                tf,
+                true,
+            );
         }
     }
 }
@@ -1074,6 +1182,9 @@ fn draw_margin_note(
     quads: &[(super::geometry::NormPoint, super::geometry::NormPoint)],
     box_a: super::geometry::NormPoint,
     box_b: super::geometry::NormPoint,
+    control_points: &[super::geometry::NormPoint],
+    highlight_side: AnchorSide,
+    box_side: AnchorSide,
     content: &str,
     style: super::model::AnnotationStyle,
     tf: PaperFrame,
@@ -1107,23 +1218,37 @@ fn draw_margin_note(
         frame.fill(&rounded_rect_path(rect, radius), highlight_fill);
     }
 
-    // 2. Comment card layout + smooth cubic Bezier leader line linking highlight -> card.
+    // 2. Comment card layout + smooth Bezier or Catmull-Rom leader curve linking highlight -> card.
     let (card, text_rect, m) = margin_note_card_layout(box_a, box_b, content, style, tf);
-    if let Some((start, c1, c2, end)) = margin_note_leader(quads, card, tf) {
-        let leader = Path::new(|b| {
-            b.move_to(start);
-            b.bezier_curve_to(c1, c2, end);
-        });
+    if let Some(leader) = margin_note_leader_geometry(
+        quads,
+        card,
+        control_points,
+        highlight_side,
+        box_side,
+        tf,
+    ) {
+        let path = if leader.control_points.is_empty() {
+            let (c1, c2) = leader.auto_bezier_handles();
+            Path::new(|b| {
+                b.move_to(leader.start);
+                b.bezier_curve_to(c1, c2, leader.end);
+            })
+        } else {
+            let anchors = leader.anchors();
+            paths::canvas_path(|sink| paths::emit_catmull_rom(sink, &anchors, false))
+        };
         frame.stroke(
-            &leader,
+            &path,
             Stroke::default()
                 .with_width((1.45 * unit_px).clamp(1.0, 4.0))
                 .with_color(leader_color)
-                .with_line_cap(LineCap::Round),
+                .with_line_cap(LineCap::Round)
+                .with_line_join(LineJoin::Round),
         );
         let dot_r = (2.4 * unit_px).clamp(1.8, 5.0);
-        frame.fill(&Path::circle(start, dot_r), leader_color);
-        frame.fill(&Path::circle(end, dot_r), leader_color);
+        frame.fill(&Path::circle(leader.start, dot_r), leader_color);
+        frame.fill(&Path::circle(leader.end, dot_r), leader_color);
     }
 
     // 3. Soft card shadow + surface + left accent bar + crisp border.

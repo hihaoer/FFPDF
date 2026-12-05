@@ -582,7 +582,146 @@ pub enum Shape {
         box_a: NormPoint,
         box_b: NormPoint,
         content: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        control_points: Vec<NormPoint>,
+        #[serde(default)]
+        highlight_side: AnchorSide,
+        #[serde(default)]
+        box_side: AnchorSide,
     },
+}
+
+/// Attachment side for a [`Shape::MarginNote`] leader line endpoint on either
+/// its highlighted source region or its comment card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AnchorSide {
+    #[default]
+    Auto,
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl AnchorSide {
+    pub const ALL_EXPLICIT: [Self; 4] = [Self::Left, Self::Right, Self::Top, Self::Bottom];
+
+    pub fn outward_dir(self) -> (f32, f32) {
+        match self {
+            Self::Left => (-1.0, 0.0),
+            Self::Right | Self::Auto => (1.0, 0.0),
+            Self::Top => (0.0, -1.0),
+            Self::Bottom => (0.0, 1.0),
+        }
+    }
+
+    pub fn rotated_cw(self, turns: u8) -> Self {
+        let mut s = self;
+        for _ in 0..(turns % 4) {
+            s = match s {
+                Self::Auto => Self::Auto,
+                Self::Top => Self::Right,
+                Self::Right => Self::Bottom,
+                Self::Bottom => Self::Left,
+                Self::Left => Self::Top,
+            };
+        }
+        s
+    }
+}
+
+/// Complete resolved screen-space geometry for a [`Shape::MarginNote`] leader.
+#[derive(Debug, Clone)]
+pub struct MarginLeaderGeometry {
+    pub highlight_bounds: iced::Rectangle,
+    pub start: iced::Point,
+    pub end: iced::Point,
+    pub start_dir: (f32, f32),
+    pub end_dir: (f32, f32),
+    pub control_points: Vec<iced::Point>,
+}
+
+impl MarginLeaderGeometry {
+    /// Full `[start, ..control_points, end]` screen-space polyline anchor list.
+    pub fn anchors(&self) -> Vec<iced::Point> {
+        let mut pts = Vec::with_capacity(self.control_points.len() + 2);
+        pts.push(self.start);
+        pts.extend(self.control_points.iter().copied());
+        pts.push(self.end);
+        pts
+    }
+
+    /// Cubic Bezier control points `(c1, c2)` used when `control_points` is empty.
+    pub fn auto_bezier_handles(&self) -> (iced::Point, iced::Point) {
+        let dist = self.start.distance(self.end).max(18.0);
+        let handle = (dist * 0.36).clamp(18.0, 84.0);
+        let c1 = iced::Point::new(
+            self.start.x + self.start_dir.0 * handle,
+            self.start.y + self.start_dir.1 * handle,
+        );
+        let c2 = iced::Point::new(
+            self.end.x + self.end_dir.0 * handle,
+            self.end.y + self.end_dir.1 * handle,
+        );
+        (c1, c2)
+    }
+
+    /// Midpoints of each leader segment for rendering & hit-testing `+` insert handles.
+    pub fn segment_midpoints(&self) -> Vec<iced::Point> {
+        if self.control_points.is_empty() {
+            let (c1, c2) = self.auto_bezier_handles();
+            vec![iced::Point::new(
+                (self.start.x + 3.0 * c1.x + 3.0 * c2.x + self.end.x) * 0.125,
+                (self.start.y + 3.0 * c1.y + 3.0 * c2.y + self.end.y) * 0.125,
+            )]
+        } else {
+            let pts = self.anchors();
+            super::paths::catmull_rom_segment_midpoints(&pts, false)
+        }
+    }
+}
+
+/// Returns the midpoint of the requested side of `rect`.
+pub fn anchor_point_on_rect(rect: iced::Rectangle, side: AnchorSide) -> iced::Point {
+    match side {
+        AnchorSide::Left => iced::Point::new(rect.x, rect.y + rect.height * 0.5),
+        AnchorSide::Right | AnchorSide::Auto => {
+            iced::Point::new(rect.x + rect.width, rect.y + rect.height * 0.5)
+        }
+        AnchorSide::Top => iced::Point::new(rect.x + rect.width * 0.5, rect.y),
+        AnchorSide::Bottom => iced::Point::new(rect.x + rect.width * 0.5, rect.y + rect.height),
+    }
+}
+
+/// Finds the nearest explicit edge (`Left` / `Right` / `Top` / `Bottom`) of `rect` to `point`.
+pub fn nearest_anchor_side(rect: iced::Rectangle, point: iced::Point) -> AnchorSide {
+    AnchorSide::ALL_EXPLICIT
+        .into_iter()
+        .min_by(|&a, &b| {
+            let da = anchor_point_on_rect(rect, a).distance(point);
+            let db = anchor_point_on_rect(rect, b).distance(point);
+            da.total_cmp(&db)
+        })
+        .unwrap_or(AnchorSide::Right)
+}
+
+/// Returns the screen-space `(start_bar_top, start_bar_bottom, end_bar_top, end_bar_bottom)`
+/// for dragging the leading and trailing edges of a [`Shape::MarginNote`]'s highlighted quads.
+pub fn margin_note_highlight_handles(
+    quads: &[(NormPoint, NormPoint)],
+    tf: PaperFrame,
+) -> Option<(iced::Point, iced::Point, iced::Point, iced::Point)> {
+    let &(first_a, first_b) = quads.first()?;
+    let &(last_a, last_b) = quads.last()?;
+    let unit_px = tf.stroke_px(1.0);
+    let (first_r, _) = super::paths::highlight_quad_screen(first_a, first_b, tf, unit_px);
+    let (last_r, _) = super::paths::highlight_quad_screen(last_a, last_b, tf, unit_px);
+    Some((
+        iced::Point::new(first_r.x, first_r.y),
+        iced::Point::new(first_r.x, first_r.y + first_r.height),
+        iced::Point::new(last_r.x + last_r.width, last_r.y),
+        iced::Point::new(last_r.x + last_r.width, last_r.y + last_r.height),
+    ))
 }
 
 /// Shared visual layout metrics for a [`Shape::MarginNote`] card.
@@ -651,16 +790,21 @@ pub fn margin_note_card_layout(
     (card, text_rect, m)
 }
 
-/// Computes the cubic Bezier leader curve `(start, c1, c2, end)` linking highlighted
-/// source text `quads` to the margin note `card` in screen space.
-pub fn margin_note_leader(
+/// Computes the full leader geometry (4-way anchor sides + optional curve control points)
+/// linking highlighted source text `quads` to the margin note `card` in screen space.
+pub fn margin_note_leader_geometry(
     quads: &[(NormPoint, NormPoint)],
     card: iced::Rectangle,
+    control_points: &[NormPoint],
+    highlight_side: AnchorSide,
+    box_side: AnchorSide,
     tf: PaperFrame,
-) -> Option<(iced::Point, iced::Point, iced::Point, iced::Point)> {
+) -> Option<MarginLeaderGeometry> {
     let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
-    let mut anchor_rect: Option<iced::Rectangle> = None;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut first_rect: Option<iced::Rectangle> = None;
     for &(a, b) in quads {
         let p0 = tf.norm_to_screen(a);
         let p1 = tf.norm_to_screen(b);
@@ -669,33 +813,75 @@ pub fn margin_note_leader(
             Size::new((p1.x - p0.x).abs(), (p1.y - p0.y).abs()),
         );
         min_x = min_x.min(r.x);
+        min_y = min_y.min(r.y);
         max_x = max_x.max(r.x + r.width);
-        if anchor_rect.is_none() {
-            anchor_rect = Some(r);
+        max_y = max_y.max(r.y + r.height);
+        if first_rect.is_none() {
+            first_rect = Some(r);
         }
     }
-    let first = anchor_rect?;
-    let text_mid_x = (min_x + max_x) * 0.5;
-    let card_on_right = card.center_x() >= text_mid_x;
+    let first = first_rect?;
+    let highlight_bounds = iced::Rectangle::new(
+        iced::Point::new(min_x, min_y),
+        Size::new((max_x - min_x).max(1.0), (max_y - min_y).max(1.0)),
+    );
+    let card_on_right = card.center_x() >= highlight_bounds.center_x();
     let attach_y = (card.y + 14.0).clamp(card.y + card.height * 0.20, card.y + card.height * 0.80);
-    let (start, end, dir) = if card_on_right {
-        (
-            iced::Point::new(first.x + first.width, first.center_y()),
-            iced::Point::new(card.x, attach_y),
-            1.0_f32,
-        )
-    } else {
-        (
-            iced::Point::new(first.x, first.center_y()),
-            iced::Point::new(card.x + card.width, attach_y),
-            -1.0_f32,
-        )
+
+    let (start, start_dir) = match highlight_side {
+        AnchorSide::Auto => {
+            if card_on_right {
+                (
+                    iced::Point::new(first.x + first.width, first.center_y()),
+                    (1.0, 0.0),
+                )
+            } else {
+                (iced::Point::new(first.x, first.center_y()), (-1.0, 0.0))
+            }
+        }
+        explicit => (
+            anchor_point_on_rect(highlight_bounds, explicit),
+            explicit.outward_dir(),
+        ),
     };
-    let span = ((end.x - start.x) * dir).max(18.0);
-    let handle = (span * 0.48).min(80.0);
-    let c1 = iced::Point::new(start.x + dir * handle, start.y);
-    let c2 = iced::Point::new(end.x - dir * handle, end.y);
-    Some((start, c1, c2, end))
+
+    let (end, end_dir) = match box_side {
+        AnchorSide::Auto => {
+            if card_on_right {
+                (iced::Point::new(card.x, attach_y), (-1.0, 0.0))
+            } else {
+                (iced::Point::new(card.x + card.width, attach_y), (1.0, 0.0))
+            }
+        }
+        explicit => (anchor_point_on_rect(card, explicit), explicit.outward_dir()),
+    };
+
+    let control_pts = control_points
+        .iter()
+        .map(|p| tf.norm_to_screen(*p))
+        .collect();
+
+    Some(MarginLeaderGeometry {
+        highlight_bounds,
+        start,
+        end,
+        start_dir,
+        end_dir,
+        control_points: control_pts,
+    })
+}
+
+/// Computes the default cubic Bezier leader curve `(start, c1, c2, end)` linking highlighted
+/// source text `quads` to the margin note `card` in screen space.
+#[allow(dead_code)]
+pub fn margin_note_leader(
+    quads: &[(NormPoint, NormPoint)],
+    card: iced::Rectangle,
+    tf: PaperFrame,
+) -> Option<(iced::Point, iced::Point, iced::Point, iced::Point)> {
+    let g = margin_note_leader_geometry(quads, card, &[], AnchorSide::Auto, AnchorSide::Auto, tf)?;
+    let (c1, c2) = g.auto_bezier_handles();
+    Some((g.start, c1, c2, g.end))
 }
 
 /// Positioned paragraph slice produced by [`layout_text_paragraphs`].
@@ -1274,7 +1460,11 @@ impl Annotation {
             .min(bounds.height().max(tf.px_to_vis(8.0)) * 0.5)
             .min(span_y * 0.5);
 
-        let dx = if bounds.x1 < vis_x0 + min_x {
+        let dx = if matches!(self.shape, Shape::MarginNote { .. }) {
+            // Margin note cards are allowed to overflow horizontally so releasing
+            // outside the page triggers on-demand page widening.
+            0.0
+        } else if bounds.x1 < vis_x0 + min_x {
             (vis_x0 + min_x) - bounds.x1
         } else if bounds.x0 > vis_x1 - min_x {
             (vis_x1 - min_x) - bounds.x0
@@ -1384,11 +1574,17 @@ impl Annotation {
                 box_a,
                 box_b,
                 content,
+                control_points,
+                highlight_side,
+                box_side,
             } => Shape::MarginNote {
                 quads: quads.clone(),
                 box_a: map(*box_a),
                 box_b: map(*box_b),
                 content: content.clone(),
+                control_points: control_points.clone(),
+                highlight_side: *highlight_side,
+                box_side: *box_side,
             },
         };
         Self {
@@ -1517,6 +1713,9 @@ impl Annotation {
                 box_a,
                 box_b,
                 content,
+                control_points,
+                highlight_side,
+                box_side,
             } => {
                 let p0 = scale.apply(tf.norm_to_vis(*box_a));
                 let p1 = scale.apply(tf.norm_to_vis(*box_b));
@@ -1526,6 +1725,9 @@ impl Annotation {
                     box_a: tf.vis_to_norm(VisPoint::new(r.x0, r.y0)),
                     box_b: tf.vis_to_norm(VisPoint::new(r.x1, r.y1)),
                     content: content.clone(),
+                    control_points: control_points.clone(),
+                    highlight_side: *highlight_side,
+                    box_side: *box_side,
                 }
             }
         };
@@ -1699,6 +1901,9 @@ impl Annotation {
                     box_a,
                     box_b,
                     content,
+                    control_points,
+                    highlight_side,
+                    box_side,
                 } => Shape::MarginNote {
                     quads: quads
                         .iter()
@@ -1707,6 +1912,9 @@ impl Annotation {
                     box_a: map_norm(*box_a),
                     box_b: map_norm(*box_b),
                     content: content.clone(),
+                    control_points: control_points.iter().map(|p| map_norm(*p)).collect(),
+                    highlight_side: highlight_side.rotated_cw(turns),
+                    box_side: box_side.rotated_cw(turns),
                 },
                 Shape::Text { .. } | Shape::Bubble { .. } => unreachable!(),
             };

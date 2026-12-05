@@ -15,7 +15,8 @@ use super::geometry::{
 };
 use super::hit_test::hit_annotation;
 use super::model::{
-    Annotation, AnnotationId, AnnotationStyle, PageSourceId, Shape, TextKind,
+    AnchorSide, Annotation, AnnotationId, AnnotationStyle, PageSourceId, Shape, TextKind,
+    margin_note_card_layout, margin_note_highlight_handles, margin_note_leader_geometry,
     measure_text_px_with_font,
 };
 use super::tool::ToolId;
@@ -69,6 +70,12 @@ pub enum SelectionHandle {
     /// Individual vertex handle `points[idx]` on a `Polygon` or `Curve`.
     Vertex(usize),
     BubbleTail,
+    /// Leading/trailing bar handles for lengthening/shortening a `MarginNote`'s text highlight.
+    MarginHighlightStart,
+    MarginHighlightEnd,
+    /// Draggable leader-line endpoint dots snapping to Left/Right/Top/Bottom of highlight or card.
+    MarginLeaderStart,
+    MarginLeaderEnd,
 }
 
 impl SelectionHandle {
@@ -77,10 +84,15 @@ impl SelectionHandle {
             Self::Box(h) => h.cursor(),
             Self::Rotate(_) => mouse::Interaction::Grab,
             Self::LineStart | Self::LineEnd => mouse::Interaction::Crosshair,
-            Self::ControlPoint(_) | Self::CurveInsert(_) | Self::Vertex(_) => {
-                mouse::Interaction::Pointer
+            Self::MarginHighlightStart | Self::MarginHighlightEnd => {
+                mouse::Interaction::ResizingHorizontally
             }
-            Self::BubbleTail => mouse::Interaction::Pointer,
+            Self::ControlPoint(_)
+            | Self::CurveInsert(_)
+            | Self::Vertex(_)
+            | Self::BubbleTail
+            | Self::MarginLeaderStart
+            | Self::MarginLeaderEnd => mouse::Interaction::Pointer,
         }
     }
 }
@@ -119,6 +131,9 @@ pub enum TextEditTarget {
         quads: Vec<(NormPoint, NormPoint)>,
         box_a: NormPoint,
         box_b: NormPoint,
+        control_points: Vec<NormPoint>,
+        highlight_side: AnchorSide,
+        box_side: AnchorSide,
     },
 }
 
@@ -336,6 +351,23 @@ pub enum ActiveDrag {
         corner: Handle,
         view: PageView,
     },
+    /// Dragging the leading or trailing handle of a `MarginNote` highlight to
+    /// lengthen or shorten the highlighted source text span.
+    ResizeMarginHighlight {
+        source: PageSourceId,
+        id: AnnotationId,
+        original: Annotation,
+        /// Fixed opposite endpoint of the text selection in viewer-local screen coords.
+        anchor_screen: Point,
+    },
+    /// Dragging either leader endpoint dot on a `MarginNote` to snap it to the
+    /// Left, Right, Top, or Bottom edge of its highlight region or comment card.
+    DragMarginAnchor {
+        source: PageSourceId,
+        id: AnnotationId,
+        original: Annotation,
+        is_box_end: bool,
+    },
 }
 
 /// Position and kind of VectorCraft's Point/Area Type conversion widget circle
@@ -502,11 +534,74 @@ pub fn hit_selection_handle(
             }
             bbox::hit_handle(bounds, local_point, tol).map(SelectionHandle::Box)
         }
+        Shape::MarginNote {
+            quads,
+            box_a,
+            box_b,
+            content,
+            control_points,
+            highlight_side,
+            box_side,
+        } => {
+            let local_screen = tf.vis_to_screen(local_point);
+            let (card, _, _) = margin_note_card_layout(*box_a, *box_b, content, ann.style, tf);
+            if let Some(leader) = margin_note_leader_geometry(
+                quads,
+                card,
+                control_points,
+                *highlight_side,
+                *box_side,
+                tf,
+            ) {
+                // 1. Existing interior leader control points.
+                for (idx, cp) in leader.control_points.iter().enumerate() {
+                    if local_screen.distance(*cp) <= HANDLE_HIT_PX + 2.0 {
+                        return Some(SelectionHandle::ControlPoint(idx));
+                    }
+                }
+                // 2. Leader attachment endpoint dots (highlight side & comment card side).
+                if local_screen.distance(leader.start) <= HANDLE_HIT_PX + 2.5 {
+                    return Some(SelectionHandle::MarginLeaderStart);
+                }
+                if local_screen.distance(leader.end) <= HANDLE_HIT_PX + 2.5 {
+                    return Some(SelectionHandle::MarginLeaderEnd);
+                }
+                // 3. Virtual `+` midpoints along each leader segment to bend into a curve.
+                for (seg_idx, mid) in leader.segment_midpoints().into_iter().enumerate() {
+                    if local_screen.distance(mid) <= HANDLE_HIT_PX + 2.0 {
+                        return Some(SelectionHandle::CurveInsert(seg_idx));
+                    }
+                }
+            }
+            // 4. Leading & trailing highlight span handles.
+            if let Some((st, sb, et, eb)) = margin_note_highlight_handles(quads, tf) {
+                let start_mid = Point::new(st.x, (st.y + sb.y) * 0.5);
+                let end_mid = Point::new(et.x, (et.y + eb.y) * 0.5);
+                let start_hit = (local_screen.x - st.x).abs() <= HANDLE_HIT_PX + 2.0
+                    && local_screen.y >= st.y - 6.0
+                    && local_screen.y <= sb.y + 6.0;
+                let end_hit = (local_screen.x - et.x).abs() <= HANDLE_HIT_PX + 2.0
+                    && local_screen.y >= et.y - 6.0
+                    && local_screen.y <= eb.y + 6.0;
+                if start_hit && end_hit {
+                    return Some(if local_screen.distance(start_mid) <= local_screen.distance(end_mid) {
+                        SelectionHandle::MarginHighlightStart
+                    } else {
+                        SelectionHandle::MarginHighlightEnd
+                    });
+                } else if start_hit {
+                    return Some(SelectionHandle::MarginHighlightStart);
+                } else if end_hit {
+                    return Some(SelectionHandle::MarginHighlightEnd);
+                }
+            }
+            // 5. Comment card 8-point resize box handles.
+            bbox::hit_handle(bounds, local_point, tol).map(SelectionHandle::Box)
+        }
         Shape::Rect { .. }
         | Shape::Ellipse { .. }
         | Shape::Freehand { .. }
         | Shape::Bubble { .. }
-        | Shape::MarginNote { .. }
         | Shape::Image { .. }
         | Shape::Text {
             kind: TextKind::Area { .. },

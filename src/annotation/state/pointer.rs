@@ -160,6 +160,18 @@ impl AnnotationState {
                 id,
                 original,
                 ..
+            }
+            | ActiveDrag::ResizeMarginHighlight {
+                source,
+                id,
+                original,
+                ..
+            }
+            | ActiveDrag::DragMarginAnchor {
+                source,
+                id,
+                original,
+                ..
             } => {
                 if let Some(list) = self.annotations.get_mut(&source)
                     && let Some(slot) = list.iter_mut().find(|a| a.id == id)
@@ -312,6 +324,9 @@ impl AnnotationState {
                 box_a,
                 box_b,
                 content,
+                control_points,
+                highlight_side,
+                box_side,
             } => {
                 self.begin_text_edit(
                     source,
@@ -321,6 +336,9 @@ impl AnnotationState {
                         quads,
                         box_a,
                         box_b,
+                        control_points,
+                        highlight_side,
+                        box_side,
                     },
                     Some(ann.id),
                     content,
@@ -504,6 +522,7 @@ impl AnnotationState {
                         let removed = match &mut updated.shape {
                             Shape::Line { control_points, .. }
                             | Shape::Arrow { control_points, .. }
+                            | Shape::MarginNote { control_points, .. }
                                 if idx < control_points.len() =>
                             {
                                 control_points.remove(idx);
@@ -545,7 +564,8 @@ impl AnnotationState {
                     {
                         match &mut slot.shape {
                             Shape::Line { control_points, .. }
-                            | Shape::Arrow { control_points, .. } => {
+                            | Shape::Arrow { control_points, .. }
+                            | Shape::MarginNote { control_points, .. } => {
                                 inserted_idx = seg_idx.min(control_points.len());
                                 control_points.insert(inserted_idx, norm);
                             }
@@ -627,6 +647,41 @@ impl AnnotationState {
                         },
                     )
                 }
+                SelectionHandle::MarginHighlightStart | SelectionHandle::MarginHighlightEnd => {
+                    if let Shape::MarginNote { quads, .. } = &selected_ann.shape
+                        && let Some((st, sb, et, eb)) =
+                            super::super::model::margin_note_highlight_handles(quads, paper)
+                    {
+                        let anchor_paper = if handle == SelectionHandle::MarginHighlightStart {
+                            // Dragging start -> keep trailing edge fixed.
+                            Point::new((et.x - 2.0).max(st.x), (et.y + eb.y) * 0.5)
+                        } else {
+                            // Dragging end -> keep leading edge fixed.
+                            Point::new((st.x + 2.0).min(et.x), (st.y + sb.y) * 0.5)
+                        };
+                        let anchor_screen = hit.view.paper_screen_to_screen(anchor_paper);
+                        Some(ActiveDrag::ResizeMarginHighlight {
+                            source: hit.source,
+                            id: sel_id,
+                            original: selected_ann,
+                            anchor_screen,
+                        })
+                    } else {
+                        None
+                    }
+                }
+                SelectionHandle::MarginLeaderStart => Some(ActiveDrag::DragMarginAnchor {
+                    source: hit.source,
+                    id: sel_id,
+                    original: selected_ann,
+                    is_box_end: false,
+                }),
+                SelectionHandle::MarginLeaderEnd => Some(ActiveDrag::DragMarginAnchor {
+                    source: hit.source,
+                    id: sel_id,
+                    original: selected_ann,
+                    is_box_end: true,
+                }),
             };
             return PointerDownOutcome {
                 consumed: true,
@@ -717,7 +772,10 @@ impl AnnotationState {
             {
                 let original = list.iter().find(|a| a.id == hit_id).cloned().unwrap();
                 if double_click
-                    && matches!(original.shape, Shape::Text { .. } | Shape::Bubble { .. })
+                    && matches!(
+                        original.shape,
+                        Shape::Text { .. } | Shape::Bubble { .. } | Shape::MarginNote { .. }
+                    )
                 {
                     let focused = self.open_existing_inline_edit(hit.source, original, paper);
                     return PointerDownOutcome {
@@ -1206,6 +1264,7 @@ impl AnnotationState {
                     match &mut slot.shape {
                         Shape::Line { control_points, .. }
                         | Shape::Arrow { control_points, .. }
+                        | Shape::MarginNote { control_points, .. }
                             if *index < control_points.len() =>
                         {
                             control_points[*index] = norm;
@@ -1259,6 +1318,51 @@ impl AnnotationState {
                     *slot = updated;
                 }
             }
+            ActiveDrag::ResizeMarginHighlight { .. } => {}
+            ActiveDrag::DragMarginAnchor {
+                source,
+                id,
+                is_box_end,
+                ..
+            } => {
+                let pt_screen = tf.vis_to_screen(point_vis);
+                if let Some(list) = self.annotations.get_mut(source)
+                    && let Some(slot) = list.iter_mut().find(|a| a.id == *id)
+                {
+                    let style = slot.style;
+                    if let Shape::MarginNote {
+                        quads,
+                        box_a,
+                        box_b,
+                        content,
+                        control_points,
+                        highlight_side,
+                        box_side,
+                    } = &mut slot.shape
+                    {
+                        let (card, _, _) = super::super::model::margin_note_card_layout(
+                            *box_a, *box_b, content, style, tf,
+                        );
+                        if *is_box_end {
+                            *box_side = super::super::model::nearest_anchor_side(card, pt_screen);
+                        } else if let Some(leader) =
+                            super::super::model::margin_note_leader_geometry(
+                                quads,
+                                card,
+                                control_points,
+                                *highlight_side,
+                                *box_side,
+                                tf,
+                            )
+                        {
+                            *highlight_side = super::super::model::nearest_anchor_side(
+                                leader.highlight_bounds,
+                                pt_screen,
+                            );
+                        }
+                    }
+                }
+            }
         }
 
         self.drag = Some(drag);
@@ -1270,6 +1374,7 @@ impl AnnotationState {
         let Some(drag) = self.drag.take() else {
             return PointerUpOutcome::default();
         };
+        let mut moved_or_resized = None;
         let recorded_edit = match drag {
             ActiveDrag::Draw {
                 source,
@@ -1357,6 +1462,7 @@ impl AnnotationState {
                 return PointerUpOutcome {
                     recorded_edit: false,
                     focus_text_input: true,
+                    moved_or_resized: None,
                 };
             }
             ActiveDrag::TextHighlight { previews, .. } => {
@@ -1409,6 +1515,7 @@ impl AnnotationState {
                         return PointerUpOutcome {
                             recorded_edit: false,
                             focus_text_input: true,
+                            moved_or_resized: None,
                         };
                     }
                     false
@@ -1422,6 +1529,7 @@ impl AnnotationState {
                             slot.clone()
                         });
                     if let Some(cloned) = cloned {
+                        moved_or_resized = Some((current_source, cid));
                         self.history.push(AnnotationCommand::Add {
                             source: current_source,
                             ann: cloned,
@@ -1440,6 +1548,7 @@ impl AnnotationState {
                             slot.clone()
                         });
                     if let Some(after) = after {
+                        moved_or_resized = Some((current_source, id));
                         if current_source != source {
                             self.history.push(AnnotationCommand::Batch(vec![
                                 AnnotationCommand::Remove {
@@ -1473,8 +1582,26 @@ impl AnnotationState {
                 id,
                 original,
                 ..
+            } => {
+                if let Some(after) = self
+                    .annotations
+                    .get(&source)
+                    .and_then(|list| list.iter().find(|a| a.id == id))
+                    .cloned()
+                    && after != original
+                {
+                    moved_or_resized = Some((source, id));
+                    self.history.push(AnnotationCommand::Replace {
+                        source,
+                        before: original,
+                        after,
+                    });
+                    true
+                } else {
+                    false
+                }
             }
-            | ActiveDrag::ResizeEndpoint {
+            ActiveDrag::ResizeEndpoint {
                 source,
                 id,
                 original,
@@ -1503,6 +1630,18 @@ impl AnnotationState {
                 id,
                 original,
                 ..
+            }
+            | ActiveDrag::ResizeMarginHighlight {
+                source,
+                id,
+                original,
+                ..
+            }
+            | ActiveDrag::DragMarginAnchor {
+                source,
+                id,
+                original,
+                ..
             } => {
                 if let Some(after) = self
                     .annotations
@@ -1526,6 +1665,7 @@ impl AnnotationState {
         PointerUpOutcome {
             recorded_edit,
             focus_text_input: false,
+            moved_or_resized,
         }
     }
 
@@ -1628,8 +1768,13 @@ impl AnnotationState {
                 ActiveDrag::ResizeEndpoint { .. } => {
                     custom(mouse::Interaction::Crosshair, CustomCursor::OpenCrosshair)
                 }
-                ActiveDrag::DragControlPoint { .. } | ActiveDrag::DragVertex { .. } => {
+                ActiveDrag::DragControlPoint { .. }
+                | ActiveDrag::DragVertex { .. }
+                | ActiveDrag::DragMarginAnchor { .. } => {
                     custom(mouse::Interaction::Grabbing, CustomCursor::Grabbing)
+                }
+                ActiveDrag::ResizeMarginHighlight { .. } => {
+                    standard(mouse::Interaction::ResizingHorizontally)
                 }
             });
         }
@@ -1673,7 +1818,11 @@ impl AnnotationState {
                         SelectionHandle::ControlPoint(_)
                         | SelectionHandle::CurveInsert(_)
                         | SelectionHandle::Vertex(_)
-                        | SelectionHandle::BubbleTail => standard(handle.cursor()),
+                        | SelectionHandle::BubbleTail
+                        | SelectionHandle::MarginHighlightStart
+                        | SelectionHandle::MarginHighlightEnd
+                        | SelectionHandle::MarginLeaderStart
+                        | SelectionHandle::MarginLeaderEnd => standard(handle.cursor()),
                     });
                 }
                 if ((tool == ToolId::Text && matches!(ann.shape, Shape::Text { .. }))

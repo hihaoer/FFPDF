@@ -25,7 +25,7 @@ use super::bubble::{BubbleMetrics, BubblePalette, BubbleTail, LaidOutItem, layou
 use super::geometry::{PaperFrame, VisPoint};
 use super::model::{
     Annotation, RectBorderStyle, Shape, StrokePattern, TextKind, TextMarkupKind,
-    layout_text_paragraphs_with_font, margin_note_card_layout, margin_note_leader,
+    layout_text_paragraphs_with_font, margin_note_card_layout, margin_note_leader_geometry,
     rgba_with_opacity,
 };
 use super::paths;
@@ -806,6 +806,9 @@ fn draw_single_annotation(
             box_a,
             box_b,
             content,
+            control_points,
+            highlight_side,
+            box_side,
         } => {
             let accent = rgba_with_opacity(style.color, style.opacity);
             let highlight_fill = Color {
@@ -842,11 +845,25 @@ fn draw_single_annotation(
             }
 
             let (card, text_rect, m) = margin_note_card_layout(*box_a, *box_b, content, style, tf);
-            if let Some((start, c1, c2, end)) = margin_note_leader(quads, card, tf) {
-                let mut pb = PathBuilder::new();
-                pb.move_to(start.x, start.y);
-                pb.cubic_to(c1.x, c1.y, c2.x, c2.y, end.x, end.y);
-                if let Some(path) = pb.finish() {
+            if let Some(leader) = margin_note_leader_geometry(
+                quads,
+                card,
+                control_points,
+                *highlight_side,
+                *box_side,
+                tf,
+            ) {
+                let path = if leader.control_points.is_empty() {
+                    let (c1, c2) = leader.auto_bezier_handles();
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(leader.start.x, leader.start.y);
+                    pb.cubic_to(c1.x, c1.y, c2.x, c2.y, leader.end.x, leader.end.y);
+                    pb.finish()
+                } else {
+                    let anchors = leader.anchors();
+                    paths::skia_path(|sink| paths::emit_catmull_rom(sink, &anchors, false))
+                };
+                if let Some(path) = path {
                     let stroke = Stroke {
                         width: (1.45 * unit_px).clamp(1.0, 8.0),
                         line_cap: LineCap::Round,
@@ -856,7 +873,7 @@ fn draw_single_annotation(
                     pixmap.stroke_path(&path, &paint_for(leader_color), &stroke, xform, None);
                 }
                 let dot_r = (2.4 * unit_px).clamp(1.8, 10.0);
-                for pt in [start, end] {
+                for pt in [leader.start, leader.end] {
                     if let Some(dot) = PathBuilder::from_circle(pt.x, pt.y, dot_r) {
                         pixmap.fill_path(
                             &dot,

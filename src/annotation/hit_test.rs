@@ -182,11 +182,82 @@ pub fn hit_annotation(
             }
             false
         }
-        Shape::Text { .. } | Shape::Bubble { .. } | Shape::MarginNote { .. } => {
+        Shape::Text { .. } | Shape::Bubble { .. } => {
             let pad = tf.px_to_vis(4.0);
             ann.visual_bounds(tf, page_points)
                 .inflate(pad, pad)
                 .contains(point)
+        }
+        Shape::MarginNote {
+            quads,
+            box_a,
+            box_b,
+            content,
+            control_points,
+            highlight_side,
+            box_side,
+        } => {
+            let pad = tf.px_to_vis(4.0);
+            if ann
+                .visual_bounds(tf, page_points)
+                .inflate(pad, pad)
+                .contains(point)
+            {
+                return true;
+            }
+            // Hit-test source highlight quads so clicking the highlighted text selects the note.
+            for (a, b) in quads {
+                let r = super::geometry::VisRect::from_points(tf.norm_to_vis(*a), tf.norm_to_vis(*b))
+                    .inflate(pad, pad);
+                if r.contains(point) {
+                    return true;
+                }
+            }
+            // Hit-test leader curve.
+            let (card, _, _) =
+                super::model::margin_note_card_layout(*box_a, *box_b, content, ann.style, tf);
+            if let Some(leader) = super::model::margin_note_leader_geometry(
+                quads,
+                card,
+                control_points,
+                *highlight_side,
+                *box_side,
+                tf,
+            ) {
+                let p_screen = tf.vis_to_screen(point);
+                let hit_px = 6.5_f32;
+                let samples: Vec<iced::Point> = if leader.control_points.is_empty() {
+                    let (c1, c2) = leader.auto_bezier_handles();
+                    (0..=16)
+                        .map(|i| {
+                            let t = i as f32 / 16.0;
+                            let mt = 1.0 - t;
+                            iced::Point::new(
+                                mt * mt * mt * leader.start.x
+                                    + 3.0 * mt * mt * t * c1.x
+                                    + 3.0 * mt * t * t * c2.x
+                                    + t * t * t * leader.end.x,
+                                mt * mt * mt * leader.start.y
+                                    + 3.0 * mt * mt * t * c1.y
+                                    + 3.0 * mt * t * t * c2.y
+                                    + t * t * t * leader.end.y,
+                            )
+                        })
+                        .collect()
+                } else {
+                    let anchors = leader.anchors();
+                    super::paths::sample_catmull_rom(&anchors, false, 12)
+                };
+                for pair in samples.windows(2) {
+                    let a = VisPoint::new(pair[0].x, pair[0].y);
+                    let b = VisPoint::new(pair[1].x, pair[1].y);
+                    let p = VisPoint::new(p_screen.x, p_screen.y);
+                    if point_to_segment_distance(p, a, b) <= hit_px {
+                        return true;
+                    }
+                }
+            }
+            false
         }
     }
 }
