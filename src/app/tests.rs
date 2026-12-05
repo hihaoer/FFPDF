@@ -4973,7 +4973,14 @@ fn right_click_on_text_selection_opens_menu_and_persists_outline_and_markup() {
     assert!(app.context_menu.is_none());
     assert!(app.is_dirty());
     assert_eq!(app.document().unwrap().outline.len(), prev_outline_len + 1);
-    let added_title = app.document().unwrap().outline.last().unwrap().title.clone();
+    let added_title = app
+        .document()
+        .unwrap()
+        .outline
+        .last()
+        .unwrap()
+        .title
+        .clone();
     assert!(!added_title.is_empty());
 
     // Re-select and apply underline markup via context menu.
@@ -4988,10 +4995,8 @@ fn right_click_on_text_selection_opens_menu_and_persists_outline_and_markup() {
     assert!(app.tab.annotation.has_any_annotations());
 
     // Save to a temporary PDF and verify the new outline survives a fresh open!
-    let saved = std::env::temp_dir().join(format!(
-        "folio-outline-persist-{}.pdf",
-        std::process::id()
-    ));
+    let saved =
+        std::env::temp_dir().join(format!("folio-outline-persist-{}.pdf", std::process::id()));
     let doc_id = app.document().unwrap().id;
     let _ = app.update(Message::SaveTo {
         doc: doc_id,
@@ -5041,7 +5046,9 @@ fn manual_expand_and_word_style_auto_expand_margin_note_end_to_end() {
         at: Point::new(200.0, 200.0),
         window_at: Point::new(400.0, 300.0),
     }));
-    let _ = app.update(Message::ContextMenuAction(ui::context_menu::Action::AddNote));
+    let _ = app.update(Message::ContextMenuAction(
+        ui::context_menu::Action::AddNote,
+    ));
     settle(&mut app, |a| !a.document_busy());
 
     let widened_w = app.document().unwrap().pages[0].width;
@@ -5066,9 +5073,7 @@ fn manual_expand_and_word_style_auto_expand_margin_note_end_to_end() {
     // Type note content and commit -> first MarginNote is committed in the right margin.
     let _ = app.update(Message::Annotation(
         crate::annotation::AnnotationMessage::TextEditAction(
-            iced::widget::text_editor::Action::Edit(
-                iced::widget::text_editor::Edit::Insert('A'),
-            ),
+            iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('A')),
         ),
     ));
     let _ = app.update(Message::Annotation(
@@ -5079,7 +5084,10 @@ fn manual_expand_and_word_style_auto_expand_margin_note_end_to_end() {
     let first_y0 = match &anns_after_first[0].shape {
         crate::annotation::model::Shape::MarginNote { box_a, quads, .. } => {
             assert!(!quads.is_empty());
-            assert!(box_a.x >= 1.0, "card should sit in the expanded right margin");
+            assert!(
+                box_a.x >= 1.0,
+                "card should sit in the expanded right margin"
+            );
             box_a.y
         }
         other => panic!("expected MarginNote, got {other:?}"),
@@ -5093,7 +5101,9 @@ fn manual_expand_and_word_style_auto_expand_margin_note_end_to_end() {
         at: Point::new(200.0, 200.0),
         window_at: Point::new(400.0, 300.0),
     }));
-    let _ = app.update(Message::ContextMenuAction(ui::context_menu::Action::AddNote));
+    let _ = app.update(Message::ContextMenuAction(
+        ui::context_menu::Action::AddNote,
+    ));
     assert!(
         !app.document_busy(),
         "second margin note on already-widened page must open immediately without re-widening"
@@ -5101,9 +5111,7 @@ fn manual_expand_and_word_style_auto_expand_margin_note_end_to_end() {
     assert!((app.document().unwrap().pages[0].width - widened_w).abs() < 0.5);
     let _ = app.update(Message::Annotation(
         crate::annotation::AnnotationMessage::TextEditAction(
-            iced::widget::text_editor::Action::Edit(
-                iced::widget::text_editor::Edit::Insert('B'),
-            ),
+            iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('B')),
         ),
     ));
     let _ = app.update(Message::Annotation(
@@ -5137,7 +5145,10 @@ fn manual_expand_and_word_style_auto_expand_margin_note_end_to_end() {
                 ..
             },
         ) => {
-            assert_eq!(q1, q2, "source highlight quads must stay anchored when moving note card");
+            assert_eq!(
+                q1, q2,
+                "source highlight quads must stay anchored when moving note card"
+            );
             assert!((a2.y - a1.y - 0.05).abs() < 1e-4);
         }
         _ => unreachable!(),
@@ -5248,4 +5259,74 @@ fn sidebar_multi_select_context_menu_gap_insert_and_export_page_refinement() {
     ));
     settle(&mut app, |a| !a.document_busy());
     assert_eq!(app.tab.viewer.page_count(), initial_pages + 1);
+}
+
+#[test]
+fn tab_bar_dropdown_mode_caps_five_eases_under_400ms_and_bubbles_to_slot_five() {
+    use crate::app::tabs::TabSlot;
+    use crate::preferences::TabBarMode;
+
+    let (mut app, _) = App::boot(Options {
+        chrome: Some(theme::ChromeStyle::Windows),
+        ..Options::default()
+    });
+    assert_eq!(app.hidden.tab_bar_mode, TabBarMode::DropdownLimit);
+
+    app.tab_slots = (1..=7)
+        .map(|i| TabSlot::demo(format!("paper-{i}.pdf"), false))
+        .collect();
+    app.active_tab = 0;
+
+    // 1. Hovering the overflow chevron starts a fast ease_out_cubic tween (< 400ms).
+    let _ = app.update(Message::TabOverflowHover(true));
+    assert_eq!(
+        app.tab_overflow_motion.easing,
+        crate::motion::Easing::EaseOutCubic
+    );
+    assert!(
+        app.tab_overflow_motion.duration < Duration::from_millis(400),
+        "dropdown duration must be strictly under 400ms"
+    );
+    let mid = app.tab_overflow_motion.started + Duration::from_millis(130);
+    let _ = app.update(Message::Animate(mid));
+    assert!(
+        app.tab_overflow_motion.value > 0.7,
+        "ease_out_cubic at halfway should already pass 0.7, got {}",
+        app.tab_overflow_motion.value
+    );
+    let end = app.tab_overflow_motion.started + Duration::from_millis(300);
+    let _ = app.update(Message::Animate(end));
+    assert!((app.tab_overflow_motion.value - 1.0).abs() < 1e-4);
+
+    // 2. Dropdown UI renders ONLY the 6th+ collapsed PDFs ("paper-6.pdf", "paper-7.pdf").
+    let size = Size::new(1360.0, 870.0);
+    {
+        let dropdown =
+            ui::tabs::overflow_dropdown_view(&app, size).expect("dropdown should render");
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            dropdown,
+        );
+        assert!(ui.find("paper-6.pdf").is_ok());
+        assert!(ui.find("paper-7.pdf").is_ok());
+        assert!(ui.find("paper-1.pdf").is_err());
+        assert!(ui.find("paper-5.pdf").is_err());
+    }
+
+    // 3. Selecting the 7th PDF (index 6) activates it AND bubbles it into top-bar slot 5 (index 4).
+    let _ = app.update(Message::TabOverflowSelect(6));
+    assert_eq!(app.active_tab, 4);
+    assert_eq!(app.tab_slots[4].title, "paper-7.pdf");
+    assert_eq!(app.tab_slots[5].title, "paper-5.pdf");
+    assert_eq!(app.tab_slots[6].title, "paper-6.pdf");
+    assert_eq!(app.tab_overflow_motion.to, 0.0);
+
+    // 4. Switching to ClassicInline disables the dropdown overlay while keeping all tabs intact.
+    let _ = app.update(Message::SetTabBarMode(TabBarMode::ClassicInline));
+    assert_eq!(app.hidden.tab_bar_mode, TabBarMode::ClassicInline);
+    assert!(ui::tabs::overflow_dropdown_view(&app, size).is_none());
 }

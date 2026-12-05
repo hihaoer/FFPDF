@@ -115,6 +115,100 @@ fn plan_single_doc(app: &App, avail: f32) -> WindowsChromePlan {
 }
 
 fn plan_multi_tab(app: &App, avail: f32, tab_count: usize) -> WindowsChromePlan {
+    if app.hidden.tab_bar_mode == crate::preferences::TabBarMode::DropdownLimit {
+        return plan_multi_tab_dropdown(app, avail, tab_count);
+    }
+    plan_multi_tab_classic(app, avail, tab_count)
+}
+
+/// Stretches the left file/tab capsule right up to the Sidebar button on the center
+/// capsule (with `MIN_GAP` clearance), capping inline slots to 5 plus an overflow chevron.
+fn plan_multi_tab_dropdown(app: &App, avail: f32, tab_count: usize) -> WindowsChromePlan {
+    let shown = tab_count.min(crate::ui::tabs::MAX_DROPDOWN_VISIBLE_TABS);
+    let overflow_w = if tab_count > crate::ui::tabs::MAX_DROPDOWN_VISIBLE_TABS {
+        crate::ui::tabs::OVERFLOW_BUTTON_WIDTH
+    } else {
+        0.0
+    };
+    let comfortable_tab_w = 128.0_f32;
+    let desired_with_undo =
+        WIN_LEFT_LEADING + WIN_LEFT_UNDO_REDO + overflow_w + shown as f32 * comfortable_tab_w;
+    let desired_no_undo = WIN_LEFT_LEADING + overflow_w + shown as f32 * comfortable_tab_w;
+
+    let full_center = center_capsule_width(app, CenterLevel::Full);
+    let full_right = action_capsule_width(5);
+
+    // Stage 1: Stretch left capsule all the way to the Sidebar button while keeping all icons & Undo/Redo.
+    let budget_full = avail - full_center - full_right - MIN_GAP * 2.0;
+    if budget_full >= desired_with_undo {
+        return WindowsChromePlan {
+            left_width: budget_full.max(ACTION_WIDTH),
+            show_undo_redo: true,
+            center_level: CenterLevel::Full,
+            right_actions: 5,
+            symmetric: false,
+        };
+    }
+
+    // Stage 2: Drop Undo/Redo inside the left capsule first (+67 px for PDF names).
+    if budget_full >= desired_no_undo {
+        return WindowsChromePlan {
+            left_width: budget_full.max(ACTION_WIDTH),
+            show_undo_redo: false,
+            center_level: CenterLevel::Full,
+            right_actions: 5,
+            symmetric: false,
+        };
+    }
+
+    // Stage 3: Progressively collapse right action tools first while keeping center toolbar full.
+    let mut right_actions = 5usize;
+    for kept in (0..=5).rev() {
+        right_actions = kept;
+        let rw = action_capsule_width(kept);
+        let budget = avail - full_center - rw - MIN_GAP * 2.0;
+        if budget >= desired_no_undo {
+            return WindowsChromePlan {
+                left_width: budget,
+                show_undo_redo: false,
+                center_level: CenterLevel::Full,
+                right_actions,
+                symmetric: false,
+            };
+        }
+    }
+
+    // Stage 4: Collapse secondary center controls (always keeping Sidebar + Annotate).
+    let rw = action_capsule_width(right_actions);
+    let mut center_level = CenterLevel::Full;
+    for level in CENTER_LEVELS {
+        center_level = level;
+        let cw = center_capsule_width(app, level);
+        let budget = avail - cw - rw - MIN_GAP * 2.0;
+        if budget >= desired_no_undo {
+            return WindowsChromePlan {
+                left_width: budget,
+                show_undo_redo: false,
+                center_level,
+                right_actions,
+                symmetric: false,
+            };
+        }
+    }
+
+    // Stage 5: Ultra-narrow fallback: use all remaining space left of the Sidebar button.
+    let cw = center_capsule_width(app, center_level);
+    let left_width = (avail - cw - rw - MIN_GAP * 2.0).max(96.0);
+    WindowsChromePlan {
+        left_width,
+        show_undo_redo: false,
+        center_level,
+        right_actions,
+        symmetric: false,
+    }
+}
+
+fn plan_multi_tab_classic(app: &App, avail: f32, tab_count: usize) -> WindowsChromePlan {
     let max_left = (avail * 0.52).max(ACTION_WIDTH);
     let desired_with_undo =
         (WIN_LEFT_LEADING + WIN_LEFT_UNDO_REDO + tab_count as f32 * TAB_IDEAL_WIDTH).min(max_left);

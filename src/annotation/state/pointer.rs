@@ -229,9 +229,9 @@ impl AnnotationState {
                         Annotation {
                             id: AnnotationId(0),
                             shape: Shape::Highlight {
-                            quads,
-                            kind: TextMarkupKind::Highlight,
-                        },
+                                quads,
+                                kind: TextMarkupKind::Highlight,
+                            },
                             style,
                             rotation: 0.0,
                         },
@@ -551,8 +551,7 @@ impl AnnotationState {
                     if double_click {
                         let mut updated = selected_ann.clone();
                         let removed = match &mut updated.shape {
-                            Shape::Polygon { points, closed }
-                            | Shape::Curve { points, closed } => {
+                            Shape::Polygon { points, closed } | Shape::Curve { points, closed } => {
                                 let min_keep = if *closed { 3 } else { 2 };
                                 if points.len() > min_keep && idx < points.len() {
                                     points.remove(idx);
@@ -776,10 +775,9 @@ impl AnnotationState {
                 let next_vis = hit.point_vis;
                 let next_norm = paper.vis_to_norm(next_vis);
                 if let Some(draft) = &mut self.multipoint {
-                    let duplicate = draft
-                        .points
-                        .last()
-                        .is_some_and(|prev| paper.norm_to_screen(*prev).distance(hit.point_screen) < 1.5);
+                    let duplicate = draft.points.last().is_some_and(|prev| {
+                        paper.norm_to_screen(*prev).distance(hit.point_screen) < 1.5
+                    });
                     if !duplicate {
                         draft.points.push(next_norm);
                     }
@@ -1175,10 +1173,7 @@ impl AnnotationState {
                 }
             }
             ActiveDrag::DragControlPoint {
-                source,
-                id,
-                index,
-                ..
+                source, id, index, ..
             } => {
                 let norm = tf.vis_to_norm(point_vis);
                 if let Some(list) = self.annotations.get_mut(source)

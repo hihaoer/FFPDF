@@ -370,11 +370,7 @@ impl App {
                     return Task::none();
                 }
                 if let Some((pages, anchor_slot, anchor_top_pt)) = self.selected_markup_pages() {
-                    let selected_text = self
-                        .tab
-                        .viewer
-                        .selected_text_preview()
-                        .unwrap_or_default();
+                    let selected_text = self.tab.viewer.selected_text_preview().unwrap_or_default();
                     let has_overlapping_markup =
                         self.tab.annotation.has_overlapping_text_markup(&pages);
                     self.context_menu = Some(ui::context_menu::ContextMenu::TextSelection {
@@ -426,10 +422,7 @@ impl App {
 
         match (menu, action) {
             (_, Action::Close) => Task::none(),
-            (
-                ContextMenu::TextSelection { selected_text, .. },
-                Action::Copy,
-            ) => {
+            (ContextMenu::TextSelection { selected_text, .. }, Action::Copy) => {
                 if !selected_text.is_empty() {
                     self.notify(
                         self.language.pick("已复制到剪贴板", "Copied to clipboard"),
@@ -494,7 +487,8 @@ impl App {
                 if self.tab.annotation.remove_overlapping_text_markup(&pages) {
                     self.record_annotation_undo();
                     self.notify(
-                        self.language.pick("已清除选中区域高亮", "Cleared highlight"),
+                        self.language
+                            .pick("已清除选中区域高亮", "Cleared highlight"),
                         Tone::Info,
                     );
                 }
@@ -541,7 +535,10 @@ impl App {
                 open_web_search(&selected_text, self.language);
                 Task::none()
             }
-            (ContextMenu::Annotation { source, id, .. }, Action::ReorderAnnotation(layer_action)) => {
+            (
+                ContextMenu::Annotation { source, id, .. },
+                Action::ReorderAnnotation(layer_action),
+            ) => {
                 if self
                     .tab
                     .annotation
@@ -586,7 +583,12 @@ impl App {
                 self.open_expand_for_slots(slots);
                 Task::none()
             }
-            (ContextMenu::SidebarPage { slots, can_delete, .. }, Action::DeletePages) => {
+            (
+                ContextMenu::SidebarPage {
+                    slots, can_delete, ..
+                },
+                Action::DeletePages,
+            ) => {
                 if can_delete && !slots.is_empty() {
                     let mut next = self.tab.edits.current().clone();
                     next.delete_slots(&slots);
@@ -688,9 +690,7 @@ impl App {
 
         let mut next = self.tab.edits.current().clone();
         next.crop_slots(&target_slots, visual_expand);
-        let new_crop = next
-            .crop_of(source)
-            .unwrap_or(engine::NormalizedCrop::FULL);
+        let new_crop = next.crop_of(source).unwrap_or(engine::NormalizedCrop::FULL);
         let pending_note = crate::app::types::PendingMarginNote {
             source,
             quads,
@@ -761,9 +761,7 @@ impl App {
     }
 
     pub(super) fn handle_toggle_hand_tool(&mut self) -> Task<Message> {
-        if self.presenting()
-            || self.tab.view_mode != ViewMode::Reader
-            || self.document().is_none()
+        if self.presenting() || self.tab.view_mode != ViewMode::Reader || self.document().is_none()
         {
             return Task::none();
         }
@@ -822,6 +820,13 @@ impl App {
 
     pub(super) fn handle_escape(&mut self) -> Task<Message> {
         if self.context_menu.take().is_some() {
+            return Task::none();
+        }
+        if self.tab_overflow_motion.value > 0.01 || self.tab_overflow_motion.to > 0.5 {
+            self.tab_overflow_hovered = false;
+            self.tab_overflow_close_at = None;
+            self.tab_overflow_motion
+                .retarget(0.0, crate::motion::duration::TAB_DROPDOWN_CLOSE);
             return Task::none();
         }
         if self.presenting() {

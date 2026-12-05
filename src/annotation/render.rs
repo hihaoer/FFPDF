@@ -138,14 +138,7 @@ pub fn draw_page_annotations<'a>(
                 let live_text = edit.content.text();
                 view.with_canvas_transform(frame, |frame, paper| {
                     draw_margin_note(
-                        frame,
-                        quads,
-                        *box_a,
-                        *box_b,
-                        &live_text,
-                        edit.style,
-                        paper,
-                        false,
+                        frame, quads, *box_a, *box_b, &live_text, edit.style, paper, false,
                     );
                 });
             }
@@ -565,12 +558,10 @@ fn draw_insert_anchor_handle(frame: &mut Frame, center: Point) {
     );
     frame.stroke(
         &circle,
-        Stroke::default()
-            .with_width(1.1)
-            .with_color(Color {
-                a: 0.72,
-                ..SELECTION_BLUE
-            }),
+        Stroke::default().with_width(1.1).with_color(Color {
+            a: 0.72,
+            ..SELECTION_BLUE
+        }),
     );
     let r = 2.6;
     let plus = Path::new(|b| {
@@ -655,7 +646,13 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
                 if style.stroke_width > 0.05 {
                     frame.stroke(
                         &path,
-                        styled_stroke(stroke_px, stroke_color, LineCap::Round, LineJoin::Round, dash_slice),
+                        styled_stroke(
+                            stroke_px,
+                            stroke_color,
+                            LineCap::Round,
+                            LineJoin::Round,
+                            dash_slice,
+                        ),
                     );
                 }
             } else if radius > 0.25 {
@@ -666,7 +663,13 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
                 if style.stroke_width > 0.05 {
                     frame.stroke(
                         &path,
-                        styled_stroke(stroke_px, stroke_color, dash_cap, LineJoin::Round, dash_slice),
+                        styled_stroke(
+                            stroke_px,
+                            stroke_color,
+                            dash_cap,
+                            LineJoin::Round,
+                            dash_slice,
+                        ),
                     );
                 }
             } else {
@@ -676,7 +679,13 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
                 if style.stroke_width > 0.05 {
                     frame.stroke(
                         &Path::rectangle(tl, size),
-                        styled_stroke(stroke_px, stroke_color, dash_cap, LineJoin::Miter, dash_slice),
+                        styled_stroke(
+                            stroke_px,
+                            stroke_color,
+                            dash_cap,
+                            LineJoin::Miter,
+                            dash_slice,
+                        ),
                     );
                 }
             }
@@ -713,7 +722,13 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
             if style.stroke_width > 0.05 {
                 frame.stroke(
                     &path,
-                    styled_stroke(stroke_px, stroke_color, dash_cap, LineJoin::Round, dash_slice),
+                    styled_stroke(
+                        stroke_px,
+                        stroke_color,
+                        dash_cap,
+                        LineJoin::Round,
+                        dash_slice,
+                    ),
                 );
             }
         }
@@ -759,8 +774,12 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
             let Some(tangents) = paths::polyline_end_tangents(&sampled) else {
                 return;
             };
-            let start_metrics =
-                paths::endpoint_cap_metrics(style.start_cap, stroke_px, unit_px, tangents.total_len);
+            let start_metrics = paths::endpoint_cap_metrics(
+                style.start_cap,
+                stroke_px,
+                unit_px,
+                tangents.total_len,
+            );
             let end_metrics =
                 paths::endpoint_cap_metrics(style.end_cap, stroke_px, unit_px, tangents.total_len);
             let trim_start = start_metrics.map_or(0.0, |m| m.shaft_trim);
@@ -1200,15 +1219,9 @@ fn draw_multipoint_draft(
         LineCap::Round
     };
 
-    let mut preview_pts: Vec<Point> = draft
-        .points
-        .iter()
-        .map(|p| tf.norm_to_screen(*p))
-        .collect();
+    let mut preview_pts: Vec<Point> = draft.points.iter().map(|p| tf.norm_to_screen(*p)).collect();
     let closed = draft.snapping_to_start && preview_pts.len() >= 3;
-    if !closed
-        && let Some(cursor_vis) = draft.cursor_vis
-    {
+    if !closed && let Some(cursor_vis) = draft.cursor_vis {
         preview_pts.push(tf.vis_to_screen(cursor_vis));
     }
 
@@ -1245,9 +1258,7 @@ fn draw_multipoint_draft(
             );
             frame.stroke(
                 &outer,
-                Stroke::default()
-                    .with_width(1.6)
-                    .with_color(SELECTION_BLUE),
+                Stroke::default().with_width(1.6).with_color(SELECTION_BLUE),
             );
             let inner = Path::circle(p, 5.2);
             frame.fill(&inner, SELECTION_BLUE);
@@ -1261,9 +1272,7 @@ fn draw_multipoint_draft(
             frame.fill(&dot, Color::WHITE);
             frame.stroke(
                 &dot,
-                Stroke::default()
-                    .with_width(1.4)
-                    .with_color(SELECTION_BLUE),
+                Stroke::default().with_width(1.4).with_color(SELECTION_BLUE),
             );
         }
     }

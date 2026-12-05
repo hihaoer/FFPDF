@@ -15,7 +15,7 @@ use crate::annotation::AnnotationMessage;
 use crate::engine::{JobKind, print};
 use crate::i18n::Language;
 use crate::motion::Tween;
-use crate::preferences::{AccentStyle, FontRendering, ThemeMode, WheelBehavior};
+use crate::preferences::{AccentStyle, FontRendering, TabBarMode, ThemeMode, WheelBehavior};
 use crate::ui::order::EditHistory;
 use crate::ui::theme;
 use crate::ui::viewer::{Fit, Interaction, PageSnapshot};
@@ -386,6 +386,10 @@ pub enum Message {
     SetWheelBehavior(WheelBehavior),
     SetAccentStyle(AccentStyle),
     SetMarginNoteExpandAll(bool),
+    SetTabBarMode(TabBarMode),
+    TabOverflowHover(bool),
+    TabOverflowToggle,
+    TabOverflowSelect(usize),
     ToggleRemember,
     ToggleOpenInTabs,
     WindowFocus(bool),

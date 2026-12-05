@@ -148,8 +148,7 @@ impl App {
         {
             dialog.scope = scope;
             if scope == dialog::ExportScope::Selected && dialog.range_input.is_empty() {
-                dialog.range_input =
-                    crate::ui::expand::format_page_range(&dialog.selected_pages);
+                dialog.range_input = crate::ui::expand::format_page_range(&dialog.selected_pages);
             }
         }
     }
@@ -196,7 +195,9 @@ impl App {
                 dialog::PageSelectionPreset::Invert => (0..page_count)
                     .filter(|p| dialog.selected_pages.binary_search(p).is_err())
                     .collect(),
-                dialog::PageSelectionPreset::Odd => (0..page_count).filter(|p| p % 2 == 0).collect(),
+                dialog::PageSelectionPreset::Odd => {
+                    (0..page_count).filter(|p| p % 2 == 0).collect()
+                }
                 dialog::PageSelectionPreset::Even => {
                     (0..page_count).filter(|p| p % 2 == 1).collect()
                 }

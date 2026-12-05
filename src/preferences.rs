@@ -48,6 +48,18 @@ pub enum AccentStyle {
     Blue,
 }
 
+/// Multi-PDF top tab bar display mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabBarMode {
+    /// Default: stretch the tab strip up to the sidebar button, show up to 5 tabs,
+    /// and reveal 6th+ PDFs in an eased hover dropdown with bubble-to-slot-5 on select.
+    #[default]
+    DropdownLimit,
+    /// Classic inline tab strip (original layout).
+    ClassicInline,
+}
+
 /// Default initial window size when no previous window geometry is saved.
 pub const DEFAULT_WINDOW_WIDTH: f32 = 1360.0;
 pub const DEFAULT_WINDOW_HEIGHT: f32 = 870.0;
@@ -107,6 +119,8 @@ pub struct HiddenPreferences {
     /// When `true`, the first margin note automatically widens every page in the document
     /// instead of only the annotated page (default `false`: current page only).
     pub margin_note_expand_all: bool,
+    /// Multi-PDF top tab bar display mode (default: `TabBarMode::DropdownLimit`).
+    pub tab_bar_mode: TabBarMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

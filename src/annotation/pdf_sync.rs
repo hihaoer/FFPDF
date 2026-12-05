@@ -167,7 +167,11 @@ pub fn extract_and_strip_annotations(document: &mut PdfDocument) -> LoadedDocume
         }
     }
     for (slot, split) in index.page_margin_splits {
-        if (slot as usize) < (page_count as usize) && split.is_finite() && split > 0.1 && split < 0.99 {
+        if (slot as usize) < (page_count as usize)
+            && split.is_finite()
+            && split > 0.1
+            && split < 0.99
+        {
             loaded.page_margin_splits.insert(slot, split);
         }
     }

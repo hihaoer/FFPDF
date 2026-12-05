@@ -404,6 +404,53 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
                 },)
             ]
             .align_y(Center),
+        )
+        .push(rule(p))
+        .push(
+            row![
+                column![
+                    text(lang.pick("多 PDF 标签栏显示", "Multi-PDF tab bar style")).size(13),
+                    note(
+                        lang.pick(
+                            "下拉折叠默认显示 5 个并下拉展开更多；经典并排保留原有紧凑布局",
+                            "Dropdown shows 5 tabs with a hover list for more; Classic keeps compact inline tabs",
+                        ),
+                        p,
+                    )
+                ]
+                .spacing(4)
+                .width(Fill),
+                container(segment(
+                    vec![
+                        choice(
+                            lang.pick("下拉折叠", "Dropdown"),
+                            app.hidden.tab_bar_mode == crate::preferences::TabBarMode::DropdownLimit,
+                            true,
+                            if app.hidden.tab_bar_mode == crate::preferences::TabBarMode::DropdownLimit {
+                                Message::DialogIgnore
+                            } else {
+                                Message::SetTabBarMode(crate::preferences::TabBarMode::DropdownLimit)
+                            },
+                            p,
+                        ),
+                        choice(
+                            lang.pick("经典并排", "Classic"),
+                            app.hidden.tab_bar_mode == crate::preferences::TabBarMode::ClassicInline,
+                            true,
+                            if app.hidden.tab_bar_mode == crate::preferences::TabBarMode::ClassicInline {
+                                Message::DialogIgnore
+                            } else {
+                                Message::SetTabBarMode(crate::preferences::TabBarMode::ClassicInline)
+                            },
+                            p,
+                        ),
+                    ],
+                    p,
+                ))
+                .width(168)
+            ]
+            .spacing(12)
+            .align_y(Center),
         );
     if cfg!(windows) && app.chrome_style == theme::ChromeStyle::Windows {
         content = content.push(rule(p)).push(

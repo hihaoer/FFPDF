@@ -599,6 +599,76 @@ impl App {
         Task::none()
     }
 
+    /// Selects a collapsed 6th+ tab from the overflow dropdown, bubbles it into
+    /// top-bar slot 5 (index 4 among live tabs) so it becomes immediately visible,
+    /// and closes the dropdown smoothly.
+    pub(super) fn select_tab_from_overflow(&mut self, index: usize) -> Task<Message> {
+        self.tab_overflow_hovered = false;
+        self.tab_overflow_close_at = None;
+        self.tab_overflow_motion
+            .retarget(0.0, motion::duration::TAB_DROPDOWN_CLOSE);
+
+        let task = self.select_tab(index);
+        self.bubble_active_tab_into_top_bar();
+        task
+    }
+
+    /// Ensures the active tab is visible within the first `MAX_DROPDOWN_VISIBLE_TABS`
+    /// live tabs when `TabBarMode::DropdownLimit` is active, bubbling any 6th+ tab
+    /// into the 5th visible slot.
+    pub(super) fn bubble_active_tab_into_top_bar(&mut self) {
+        if self.hidden.tab_bar_mode != crate::preferences::TabBarMode::DropdownLimit {
+            return;
+        }
+        let max_vis = crate::ui::tabs::MAX_DROPDOWN_VISIBLE_TABS;
+        let live: Vec<usize> = self
+            .tab_slots
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, slot)| (!slot.closing).then_some(idx))
+            .collect();
+        let Some(live_pos) = live.iter().position(|&idx| idx == self.active_tab) else {
+            return;
+        };
+        if live_pos < max_vis || live.len() <= max_vis {
+            return;
+        }
+        let target_idx = live[max_vis - 1];
+        let active_idx = self.active_tab;
+        if active_idx > target_idx && active_idx < self.tab_slots.len() {
+            let slot = self.tab_slots.remove(active_idx);
+            self.tab_slots.insert(target_idx, slot);
+            self.active_tab = target_idx;
+            self.hovered_tab = None;
+        }
+    }
+
+    pub(super) fn handle_tab_overflow_hover(&mut self, hovered: bool) {
+        self.tab_overflow_hovered = hovered;
+        if hovered {
+            self.tab_overflow_close_at = None;
+            self.tab_overflow_motion
+                .retarget(1.0, motion::duration::TAB_DROPDOWN_OPEN);
+        } else {
+            self.tab_overflow_close_at =
+                Some(Instant::now() + std::time::Duration::from_millis(140));
+        }
+    }
+
+    pub(super) fn handle_tab_overflow_toggle(&mut self) {
+        self.tab_overflow_close_at = None;
+        let opening = self.tab_overflow_motion.to < 0.5;
+        self.tab_overflow_hovered = opening;
+        self.tab_overflow_motion.retarget(
+            if opening { 1.0 } else { 0.0 },
+            if opening {
+                motion::duration::TAB_DROPDOWN_OPEN
+            } else {
+                motion::duration::TAB_DROPDOWN_CLOSE
+            },
+        );
+    }
+
     pub(super) fn step_tab(&mut self, delta: i8) -> Task<Message> {
         let live: Vec<usize> = self
             .tab_slots
@@ -618,7 +688,9 @@ impl App {
         } else {
             (pos + live.len() - 1) % live.len()
         };
-        self.select_tab(live[next_pos])
+        let task = self.select_tab(live[next_pos]);
+        self.bubble_active_tab_into_top_bar();
+        task
     }
 
     pub(super) fn open_in_tab(&mut self, path: PathBuf) -> Task<Message> {

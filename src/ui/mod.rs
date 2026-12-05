@@ -379,6 +379,10 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     };
     let mut layers = stack![below_chrome, chrome_slot, tab_bar_slot];
 
+    if let Some(tab_dropdown) = tabs::overflow_dropdown_view(app, size) {
+        layers = layers.push(tab_dropdown);
+    }
+
     if let Some(annotation_overlay) = crate::annotation::ui::view(app, size, top_layout) {
         layers = layers.push(annotation_overlay);
     }

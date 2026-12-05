@@ -109,6 +109,19 @@ impl App {
         }
     }
 
+    pub(super) fn handle_set_tab_bar_mode(&mut self, mode: TabBarMode) {
+        if self.hidden.tab_bar_mode == mode {
+            return;
+        }
+        self.hidden.tab_bar_mode = mode;
+        self.tab_overflow_hovered = false;
+        self.tab_overflow_close_at = None;
+        self.tab_overflow_motion = Tween::cubic(0.0);
+        if !cfg!(test) {
+            let _ = crate::preferences::save_hidden_preferences(self.hidden);
+        }
+    }
+
     pub(super) fn handle_toggle_remember(&mut self) {
         let enabled = !self.remember_reading;
         match crate::preferences::save_remember(enabled) {

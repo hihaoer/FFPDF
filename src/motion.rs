@@ -178,6 +178,9 @@ pub mod duration {
     pub const TOOLBAR_HOVER: Duration = MICRO;
 
     pub const TAB_CLOSE: Duration = SNAPPY;
+    /// Smooth eased hover dropdown for overflow PDF tabs (strictly < 0.4s).
+    pub const TAB_DROPDOWN_OPEN: Duration = Duration::from_millis(260);
+    pub const TAB_DROPDOWN_CLOSE: Duration = Duration::from_millis(180);
     pub const TAB_REORDER: Duration = SNAPPY;
     pub const DIALOG_CLOSE: Duration = SNAPPY;
 
@@ -395,6 +398,13 @@ impl Spring {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Easing {
+    #[default]
+    SmoothStep,
+    EaseOutCubic,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Tween {
     pub value: f32,
@@ -402,6 +412,7 @@ pub struct Tween {
     pub to: f32,
     pub started: Instant,
     pub duration: Duration,
+    pub easing: Easing,
 }
 
 impl Tween {
@@ -412,6 +423,14 @@ impl Tween {
             to: value,
             started: Instant::now(),
             duration: Duration::ZERO,
+            easing: Easing::SmoothStep,
+        }
+    }
+
+    pub fn cubic(value: f32) -> Self {
+        Self {
+            easing: Easing::EaseOutCubic,
+            ..Self::new(value)
         }
     }
 
@@ -444,7 +463,10 @@ impl Tween {
 
         let t = (now.duration_since(self.started).as_secs_f32() / self.duration.as_secs_f32())
             .clamp(0.0, 1.0);
-        let eased = t * t * (3.0 - 2.0 * t);
+        let eased = match self.easing {
+            Easing::SmoothStep => t * t * (3.0 - 2.0 * t),
+            Easing::EaseOutCubic => 1.0 - (1.0 - t).powi(3),
+        };
         self.value = self.from + (self.to - self.from) * eased;
 
         if t >= 1.0 {

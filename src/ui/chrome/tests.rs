@@ -189,8 +189,8 @@ fn background_double_click_maximizes_once_across_toolbar_layouts() {
                 ));
             } else {
                 let p = windows::plan(&app, width);
-                let center_w =
-                    read_tools_width_at(&app, false, true, p.center_level) + CAPSULE_PADDING_X * 2.0;
+                let center_w = read_tools_width_at(&app, false, true, p.center_level)
+                    + CAPSULE_PADDING_X * 2.0;
                 let left_end = edge + p.left_width;
                 let center_start = (width - center_w) * 0.5;
                 let center_end = center_start + center_w;

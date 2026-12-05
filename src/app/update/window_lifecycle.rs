@@ -110,6 +110,16 @@ impl App {
         }
         self.hover.advance(now);
         self.advance_tab_animations(now);
+        if let Some(deadline) = self.tab_overflow_close_at
+            && now >= deadline
+        {
+            self.tab_overflow_close_at = None;
+            if !self.tab_overflow_hovered {
+                self.tab_overflow_motion
+                    .retarget(0.0, crate::motion::duration::TAB_DROPDOWN_CLOSE);
+            }
+        }
+        self.tab_overflow_motion.advance(now);
         if let Some(animation) = &mut self.edit_animation {
             animation.advance(now);
         }

@@ -42,7 +42,9 @@ use crate::annotation::{AnnotationMessage, AnnotationState, tool::ToolId};
 use crate::engine::{self, DocInfo, JobKind, Target, print};
 use crate::i18n::Language;
 use crate::motion::{Motion, Tween};
-use crate::preferences::{AccentStyle, FontRendering, HiddenPreferences, ThemeMode, WheelBehavior};
+use crate::preferences::{
+    AccentStyle, FontRendering, HiddenPreferences, TabBarMode, ThemeMode, WheelBehavior,
+};
 use crate::trace;
 use crate::ui::order::{EditHistory, EditState, PageOrder};
 use crate::ui::theme::{self, Palette};
@@ -108,10 +110,16 @@ pub struct App {
     /// Monotonic counter used to keep the most recently used dormant tabs warm
     /// while trimming decoded tile caches on older dormant tabs.
     pub(crate) tab_activation_seq: u64,
-    /// Index of the tab currently under the pointer (drives the left `×` button & divider hiding).
+    /// Index of the tab currently under the pointer (drives the close `×` button & divider hiding).
     pub(crate) hovered_tab: Option<usize>,
     /// Active drag-to-tear-off gesture on the tab bar.
     pub(crate) tab_drag: Option<tabs::TabDrag>,
+    /// Eased `0..=1` dropdown animation progress for 6th+ overflow PDF tabs.
+    pub(crate) tab_overflow_motion: Tween,
+    /// Whether the pointer is currently over the overflow chevron button or dropdown card.
+    pub(crate) tab_overflow_hovered: bool,
+    /// Short leave debounce deadline (`140ms`) so moving from the chevron into the dropdown never flickers.
+    pub(crate) tab_overflow_close_at: Option<Instant>,
 }
 
 /// Time window within which consecutive OS `FileDropped` events are treated as
@@ -298,6 +306,9 @@ impl App {
             tab_activation_seq: 0,
             hovered_tab: None,
             tab_drag: None,
+            tab_overflow_motion: Tween::cubic(0.0),
+            tab_overflow_hovered: false,
+            tab_overflow_close_at: None,
         };
 
         if !cfg!(test) {
@@ -746,7 +757,10 @@ impl App {
         end: Point,
         granularity: crate::engine::Granularity,
     ) -> PageNormQuads {
-        let raw = self.tab.viewer.text_highlight_quads(start, end, granularity);
+        let raw = self
+            .tab
+            .viewer
+            .text_highlight_quads(start, end, granularity);
         self.quads_to_paper_norm(raw)
     }
 
@@ -894,6 +908,8 @@ impl App {
                 .tab_drag
                 .as_ref()
                 .is_some_and(|drag| drag.detach_morph.is_active(now))
+            || self.tab_overflow_motion.is_active(now)
+            || self.tab_overflow_close_at.is_some()
             || self.sidebar_animating
             || self.organizer_animating
             || self

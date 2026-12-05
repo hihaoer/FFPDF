@@ -78,11 +78,7 @@ fn count_visible(nodes: &[OutlineNode]) -> usize {
         .sum()
 }
 
-fn build_dest(
-    item: &OutlineItem,
-    page_ids: &[ObjectId],
-    page_heights: &[f32],
-) -> Option<Object> {
+fn build_dest(item: &OutlineItem, page_ids: &[ObjectId], page_heights: &[f32]) -> Option<Object> {
     let page = item.page? as usize;
     let &page_id = page_ids.get(page)?;
     let arr = if let Some(top) = item.top {
@@ -180,8 +176,14 @@ pub fn write_outlines_to_pdf_bytes(
 
         let mut root_dict = Dictionary::new();
         root_dict.set("Type", Object::Name(b"Outlines".to_vec()));
-        root_dict.set("First", Object::Reference(ids[forest.first().unwrap().item_idx]));
-        root_dict.set("Last", Object::Reference(ids[forest.last().unwrap().item_idx]));
+        root_dict.set(
+            "First",
+            Object::Reference(ids[forest.first().unwrap().item_idx]),
+        );
+        root_dict.set(
+            "Last",
+            Object::Reference(ids[forest.last().unwrap().item_idx]),
+        );
         root_dict.set("Count", Object::Integer(count_visible(&forest) as i64));
         doc.objects.insert(root_id, Object::Dictionary(root_dict));
 
@@ -237,7 +239,9 @@ mod tests {
         ];
 
         let with_outlines = write_outlines_to_pdf_bytes(&base_bytes, &items, &heights).unwrap();
-        let reopened = pdfium.load_pdf_from_byte_vec(with_outlines.clone(), None).unwrap();
+        let reopened = pdfium
+            .load_pdf_from_byte_vec(with_outlines.clone(), None)
+            .unwrap();
 
         let mut read_back = Vec::new();
         if let Some(root) = reopened.bookmarks().root() {

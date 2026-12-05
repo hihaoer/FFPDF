@@ -21,13 +21,18 @@ use crate::ui::icon::Icon;
 use crate::ui::theme::{self, ChromeStyle};
 
 const TAB_FONT_SIZE: f32 = theme::TEXT_SMALL;
-const TAB_HORIZONTAL_PAD: f32 = 24.0;
+const TAB_HORIZONTAL_PAD: f32 = 16.0;
 const CLOSE_BUTTON_SIZE: f32 = 18.0;
-const CLOSE_BUTTON_INSET_LEFT: f32 = 5.0;
+const CLOSE_BUTTON_INSET_RIGHT: f32 = 4.0;
 const DIVIDER_WIDTH: f32 = 1.0;
 const DIVIDER_HEIGHT: f32 = 12.0;
 const WIN_SIDEBAR_GAP: f32 = 14.0;
 const WIN_TAB_MIN_WIDTH: f32 = 88.0;
+
+/// Maximum number of PDF tabs displayed directly on the top bar in `DropdownLimit` mode.
+pub const MAX_DROPDOWN_VISIBLE_TABS: usize = 5;
+/// Width reserved at the right end of the tab strip for the overflow dropdown chevron button.
+pub const OVERFLOW_BUTTON_WIDTH: f32 = 44.0;
 
 /// View-model entry for a single open document tab.
 #[derive(Debug, Clone, PartialEq)]
@@ -190,18 +195,37 @@ pub fn view<'a>(
     let dragging_moved = app.tab_drag.as_ref().is_some_and(|drag| drag.moved);
     let dragged_index = app.tab_drag.as_ref().map(|drag| drag.index);
 
-    let visible: Vec<(usize, &TabEntry)> = entries
+    let dropdown_mode = app.hidden.tab_bar_mode == crate::preferences::TabBarMode::DropdownLimit;
+    let all_visible: Vec<(usize, &TabEntry)> = entries
         .iter()
         .enumerate()
         .filter(|(_, entry)| entry.width_weight > 0.01)
         .collect();
-    if visible.is_empty() {
+    if all_visible.is_empty() {
         return None;
     }
+    let overflow_count = if dropdown_mode {
+        all_visible.len().saturating_sub(MAX_DROPDOWN_VISIBLE_TABS)
+    } else {
+        0
+    };
+    let visible: Vec<(usize, &TabEntry)> = if dropdown_mode {
+        all_visible
+            .into_iter()
+            .take(MAX_DROPDOWN_VISIBLE_TABS)
+            .collect()
+    } else {
+        all_visible
+    };
 
     let (left, right) = bar_insets(app, window_width);
     let bar_width = (window_width - left - right).max(120.0);
-    let inner_width = (bar_width - theme::TAB_BAR_INSET * 2.0 - 2.0).max(60.0);
+    let overflow_reserve = if overflow_count > 0 {
+        OVERFLOW_BUTTON_WIDTH + 4.0
+    } else {
+        0.0
+    };
+    let inner_width = (bar_width - theme::TAB_BAR_INSET * 2.0 - 2.0 - overflow_reserve).max(60.0);
     let visible_count = visible.len();
     let divider_count = if visible_count > 2 {
         (visible_count - 1) as f32
@@ -299,10 +323,10 @@ pub fn view<'a>(
             let close_overlay = container(close_btn)
                 .width(Fill)
                 .height(Fill)
-                .align_x(iced::Left)
+                .align_x(iced::Right)
                 .align_y(Center)
                 .padding(Padding {
-                    left: CLOSE_BUTTON_INSET_LEFT,
+                    right: CLOSE_BUTTON_INSET_RIGHT,
                     ..Padding::ZERO
                 });
 
@@ -405,7 +429,7 @@ pub fn view<'a>(
         }
     }
 
-    let track_content: Element<'a, Message> = if use_translated_stack {
+    let track_tabs: Element<'a, Message> = if use_translated_stack {
         let mut layers = Stack::new().width(Fill).height(Fill);
         for item in stack_normal {
             layers = layers.push(item);
@@ -416,6 +440,20 @@ pub fn view<'a>(
         layers.into()
     } else {
         row.into()
+    };
+
+    let track_content: Element<'a, Message> = if overflow_count > 0 {
+        iced::widget::row![
+            track_tabs,
+            overflow_trigger_button(app, overflow_count, theme::TAB_BAR_HEIGHT - 8.0),
+        ]
+        .spacing(4)
+        .width(Fill)
+        .height(Fill)
+        .align_y(Center)
+        .into()
+    } else {
+        track_tabs
     };
 
     let track = crate::ui::surface::glass(
@@ -459,14 +497,33 @@ pub fn windows_inline_strip<'a>(
     height: f32,
 ) -> Element<'a, Message> {
     let entries = app.tab_entries();
-    let visible: Vec<(usize, &TabEntry)> = entries
+    let dropdown_mode = app.hidden.tab_bar_mode == crate::preferences::TabBarMode::DropdownLimit;
+    let all_visible: Vec<(usize, &TabEntry)> = entries
         .iter()
         .enumerate()
         .filter(|(_, entry)| entry.width_weight > 0.01)
         .collect();
-    if visible.is_empty() {
+    if all_visible.is_empty() {
         return space().width(Fill).height(height).into();
     }
+    let overflow_count = if dropdown_mode {
+        all_visible.len().saturating_sub(MAX_DROPDOWN_VISIBLE_TABS)
+    } else {
+        0
+    };
+    let visible: Vec<(usize, &TabEntry)> = if dropdown_mode {
+        all_visible
+            .into_iter()
+            .take(MAX_DROPDOWN_VISIBLE_TABS)
+            .collect()
+    } else {
+        all_visible
+    };
+    let tabs_zone_width = if overflow_count > 0 {
+        (zone_width - OVERFLOW_BUTTON_WIDTH - 4.0).max(48.0)
+    } else {
+        zone_width
+    };
 
     let palette = app.palette;
     let count = entries.len();
@@ -481,25 +538,26 @@ pub fn windows_inline_strip<'a>(
     } else {
         0.0
     };
-    let available_width = (zone_width - divider_count * DIVIDER_WIDTH).max(48.0);
+    let available_width = (tabs_zone_width - divider_count * DIVIDER_WIDTH).max(48.0);
     let in_bar_drag = app.tab_drag.filter(|drag| drag.moved && !drag.detached);
     let has_slide = visible.iter().any(|(_, entry)| entry.slide_x.abs() > 0.25);
     let use_translated_stack = in_bar_drag.is_some() || has_slide;
     let stack_available = if use_translated_stack {
-        zone_width.max(48.0)
+        tabs_zone_width.max(48.0)
     } else {
         available_width
     };
-    let needs_scroll = (stack_available / visible_count as f32) < WIN_TAB_MIN_WIDTH;
+    let needs_scroll =
+        !dropdown_mode && (stack_available / visible_count as f32) < WIN_TAB_MIN_WIDTH;
     let total_weight: f32 = visible
         .iter()
         .map(|(_, entry)| entry.width_weight)
         .sum::<f32>()
         .max(0.001);
     let stack_width = if needs_scroll {
-        (total_weight * WIN_TAB_MIN_WIDTH).max(zone_width.max(48.0))
+        (total_weight * WIN_TAB_MIN_WIDTH).max(tabs_zone_width.max(48.0))
     } else {
-        zone_width.max(48.0)
+        tabs_zone_width.max(48.0)
     };
     let (inner_x, _, _) = track_metrics(app, app.window_size.width, visible_count);
 
@@ -585,10 +643,10 @@ pub fn windows_inline_strip<'a>(
             let close_overlay = container(close_btn)
                 .width(Fill)
                 .height(Fill)
-                .align_x(iced::Left)
+                .align_x(iced::Right)
                 .align_y(Center)
                 .padding(Padding {
-                    left: CLOSE_BUTTON_INSET_LEFT,
+                    right: CLOSE_BUTTON_INSET_RIGHT,
                     ..Padding::ZERO
                 });
 
@@ -717,7 +775,7 @@ pub fn windows_inline_strip<'a>(
         row.into()
     };
 
-    if needs_scroll {
+    let main_strip: Element<'a, Message> = if needs_scroll {
         scrollable(strip_content)
             .direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::hidden(),
@@ -728,7 +786,198 @@ pub fn windows_inline_strip<'a>(
             .into()
     } else {
         strip_content
+    };
+
+    if overflow_count > 0 {
+        iced::widget::row![
+            main_strip,
+            overflow_trigger_button(app, overflow_count, height),
+        ]
+        .spacing(4)
+        .width(Fill)
+        .height(height)
+        .align_y(Center)
+        .into()
+    } else {
+        main_strip
     }
+}
+
+/// Renders the compact `+N ▾` chevron button at the right end of the 5-tab bar.
+/// Hovering smoothly opens the overflow list (`260ms ease_out_cubic`); clicking toggles it.
+fn overflow_trigger_button<'a>(
+    app: &'a App,
+    overflow_count: usize,
+    height: f32,
+) -> Element<'a, Message> {
+    let palette = app.palette;
+    let active = app.tab_overflow_hovered || app.tab_overflow_motion.value > 0.05;
+    let label = format!("+{overflow_count}");
+    let content = iced::widget::row![
+        text(label).size(11).color(if active {
+            palette.accent
+        } else {
+            palette.muted
+        }),
+        Icon::ChevronDown.view(
+            12.0,
+            if active {
+                palette.accent
+            } else {
+                palette.muted
+            }
+        ),
+    ]
+    .spacing(2)
+    .align_y(Center);
+
+    let btn = button(container(content).center(Fill))
+        .width(OVERFLOW_BUTTON_WIDTH)
+        .height((height - 2.0).max(22.0))
+        .padding([0, 4])
+        .on_press(Message::TabOverflowToggle)
+        .style(move |_, status| theme::ghost_button(palette, status, active));
+
+    mouse_area(btn)
+        .on_enter(Message::TabOverflowHover(true))
+        .on_exit(Message::TabOverflowHover(false))
+        .into()
+}
+
+/// Renders the smooth eased (`260ms ease_out_cubic`) hover dropdown listing ONLY
+/// the 6th+ collapsed PDFs. Clicking any item activates that PDF and bubbles it
+/// into top-bar slot 5.
+pub fn overflow_dropdown_view<'a>(
+    app: &'a App,
+    window_size: iced::Size,
+) -> Option<Element<'a, Message>> {
+    if app.immersive
+        || app.presenting()
+        || app.hidden.tab_bar_mode != crate::preferences::TabBarMode::DropdownLimit
+    {
+        return None;
+    }
+    let progress = app.tab_overflow_motion.value.clamp(0.0, 1.0);
+    if progress <= 0.005 {
+        return None;
+    }
+    let entries = app.tab_entries();
+    let overflow_items: Vec<(usize, &TabEntry)> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.width_weight > 0.01 && !entry.closing)
+        .skip(MAX_DROPDOWN_VISIBLE_TABS)
+        .collect();
+    if overflow_items.is_empty() {
+        return None;
+    }
+
+    let palette = app.palette;
+    let bar = bar_rect(app, window_size.width);
+    const DROPDOWN_WIDTH: f32 = 264.0;
+    const ROW_HEIGHT: f32 = 34.0;
+    const MAX_LIST_HEIGHT: f32 = 306.0;
+    const PAD: f32 = 6.0;
+
+    let full_list_h = (overflow_items.len() as f32 * ROW_HEIGHT).min(MAX_LIST_HEIGHT);
+    let full_card_h = full_list_h + PAD * 2.0 + 2.0;
+    let animated_h = (full_card_h * progress).max(1.0);
+    let slide_y = -8.0 * (1.0 - progress);
+    let anchor_right = bar.x + bar.width;
+    let left = (anchor_right - DROPDOWN_WIDTH)
+        .clamp(8.0, (window_size.width - DROPDOWN_WIDTH - 8.0).max(8.0));
+    let top = (bar.y + bar.height + 6.0 + slide_y).max(8.0);
+
+    let mut list = Column::new().spacing(2).width(Fill);
+    for (index, entry) in overflow_items {
+        let label = entry.full_label();
+        let active = index == app.active_tab;
+        let text_color = Color {
+            a: progress,
+            ..if active { palette.accent } else { palette.text }
+        };
+        let muted_color = Color {
+            a: progress,
+            ..palette.muted
+        };
+
+        let select_btn = button(
+            container(
+                text(label)
+                    .size(theme::TEXT_SMALL)
+                    .color(text_color)
+                    .wrapping(text::Wrapping::None),
+            )
+            .width(Fill)
+            .clip(true)
+            .align_y(Center),
+        )
+        .width(Fill)
+        .height(ROW_HEIGHT - 2.0)
+        .padding([0, 8])
+        .on_press(Message::TabOverflowSelect(index))
+        .style(move |_, status| theme::ghost_button(palette, status, active));
+
+        let close_btn = button(container(Icon::Close.view(11.0, muted_color)).center(22))
+            .width(22)
+            .height(22)
+            .padding(0)
+            .on_press(Message::CloseTab(index))
+            .style(move |_, status| theme::ghost_button(palette, status, false));
+
+        list = list.push(
+            iced::widget::row![select_btn, close_btn]
+                .spacing(2)
+                .width(Fill)
+                .height(ROW_HEIGHT - 2.0)
+                .align_y(Center),
+        );
+    }
+
+    let inner: Element<'a, Message> = if full_list_h >= MAX_LIST_HEIGHT {
+        scrollable(list)
+            .height(Length::Fixed(MAX_LIST_HEIGHT))
+            .width(Fill)
+            .style(move |_, status| theme::scroller(palette, status))
+            .into()
+    } else {
+        list.into()
+    };
+
+    let card = container(inner)
+        .width(DROPDOWN_WIDTH)
+        .height(Length::Fixed(animated_h))
+        .padding(PAD)
+        .clip(true)
+        .style(move |_| {
+            let mut st = theme::popover(palette);
+            if let Some(iced::Background::Color(mut bg)) = st.background {
+                bg.a *= progress;
+                st.background = Some(bg.into());
+            }
+            st.border.color.a *= progress;
+            st.shadow.color.a *= progress;
+            st
+        });
+
+    let hovered_card = mouse_area(card)
+        .on_enter(Message::TabOverflowHover(true))
+        .on_exit(Message::TabOverflowHover(false));
+
+    Some(
+        container(hovered_card)
+            .width(Fill)
+            .height(Fill)
+            .align_x(iced::Left)
+            .align_y(iced::Top)
+            .padding(Padding {
+                top,
+                left,
+                right: 0.0,
+                bottom: 0.0,
+            })
+            .into(),
+    )
 }
 
 fn detach_ghost_layer<'a>(

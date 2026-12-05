@@ -491,8 +491,12 @@ fn draw_single_annotation(
             let Some(tangents) = paths::polyline_end_tangents(&sampled) else {
                 return;
             };
-            let start_metrics =
-                paths::endpoint_cap_metrics(style.start_cap, stroke_px, unit_px, tangents.total_len);
+            let start_metrics = paths::endpoint_cap_metrics(
+                style.start_cap,
+                stroke_px,
+                unit_px,
+                tangents.total_len,
+            );
             let end_metrics =
                 paths::endpoint_cap_metrics(style.end_cap, stroke_px, unit_px, tangents.total_len);
             let trim_start = start_metrics.map_or(0.0, |m| m.shaft_trim);
@@ -528,8 +532,7 @@ fn draw_single_annotation(
                         pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
                     }
                     paths::CapDrawMode::Stroked => {
-                        let stroke =
-                            make_stroke(stroke_px, LineCap::Round, LineJoin::Round, false);
+                        let stroke = make_stroke(stroke_px, LineCap::Round, LineJoin::Round, false);
                         pixmap.stroke_path(&path, &paint, &stroke, xform, None);
                     }
                 }
@@ -876,7 +879,13 @@ fn draw_single_annotation(
                 );
             }
             if let Some(card_path) = rounded_rect_skia_path(card, m.radius) {
-                pixmap.fill_path(&card_path, &paint_for(card_bg), FillRule::Winding, xform, None);
+                pixmap.fill_path(
+                    &card_path,
+                    &paint_for(card_bg),
+                    FillRule::Winding,
+                    xform,
+                    None,
+                );
                 let bar_rect = Rectangle::new(
                     Point::new(card.x + 1.0, card.y + 1.5),
                     Size::new(m.accent_bar, (card.height - 3.0).max(2.0)),

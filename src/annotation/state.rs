@@ -220,7 +220,11 @@ impl AnnotationState {
 
     /// Computes the effective original-content right-edge ratio (`0.0..=1.0` of the
     /// currently visible page width) combining any saved split with the active `crop`.
-    pub fn effective_margin_split(&self, source: PageSourceId, crop: NormalizedCrop) -> Option<f32> {
+    pub fn effective_margin_split(
+        &self,
+        source: PageSourceId,
+        crop: NormalizedCrop,
+    ) -> Option<f32> {
         let base_right = self.page_margin_splits.get(&source).copied().unwrap_or(1.0);
         let span_x = (crop.x1 - crop.x0).max(NormalizedCrop::MIN_SPAN);
         let split = (base_right - crop.x0) / span_x;
@@ -678,11 +682,8 @@ impl AnnotationState {
             if self.selected == Some((source, id)) {
                 self.selected = None;
             }
-            self.history.push(AnnotationCommand::Remove {
-                source,
-                index,
-                ann,
-            });
+            self.history
+                .push(AnnotationCommand::Remove { source, index, ann });
             return true;
         }
         false
@@ -1449,13 +1450,10 @@ impl AnnotationState {
             AnnotationMessage::SetDashScale(scale) => {
                 let clamped = scale.clamp(0.5, 2.5);
                 effect.recorded_edit = self
-                    .mutate_active_style(Some(CoalesceKind::DashScale), |s| {
-                        s.dash_scale = clamped
-                    });
+                    .mutate_active_style(Some(CoalesceKind::DashScale), |s| s.dash_scale = clamped);
             }
             AnnotationMessage::SetRectBorder(border) => {
-                effect.recorded_edit =
-                    self.mutate_active_style(None, |s| s.rect_border = border);
+                effect.recorded_edit = self.mutate_active_style(None, |s| s.rect_border = border);
             }
             AnnotationMessage::SetStartCap(cap) => {
                 effect.recorded_edit = self.mutate_active_style(None, |s| s.start_cap = cap);

@@ -218,9 +218,11 @@ impl<'p> Session<'_, 'p> {
                 drop(stamped);
                 self.replace_document(&temp, &dest)?;
             } else {
-                atomic_write(&dest, &final_bytes).map_err(|error| match crate::i18n::current() {
-                    crate::i18n::Language::Zh => format!("无法写入 PDF：{error}"),
-                    crate::i18n::Language::En => format!("Could not write PDF: {error}"),
+                atomic_write(&dest, &final_bytes).map_err(|error| {
+                    match crate::i18n::current() {
+                        crate::i18n::Language::Zh => format!("无法写入 PDF：{error}"),
+                        crate::i18n::Language::En => format!("Could not write PDF: {error}"),
+                    }
                 })?;
             }
         } else if same_file(&dest, &self.info.path) {
@@ -332,7 +334,9 @@ impl<'p> Session<'_, 'p> {
             for (source, crop) in crops {
                 apply_crop_to_page(&mut output, *source as PdfPageIndex, *crop).map_err(
                     |error| match crate::i18n::current() {
-                        crate::i18n::Language::Zh => format!("无法裁切第 {} 页：{error}", source + 1),
+                        crate::i18n::Language::Zh => {
+                            format!("无法裁切第 {} 页：{error}", source + 1)
+                        }
                         crate::i18n::Language::En => {
                             format!("Could not crop page {}: {error}", source + 1)
                         }
@@ -632,9 +636,7 @@ fn apply_crop_to_page(
         // carried hidden bleed content outside the old CropBox, mask those exposed bleed
         // strips white so the newly added margin is always clean paper.
         match (old_media, old_crop) {
-            (Some(media), Some(oc)) if crop.is_expanded() => {
-                bleed_mask_strips(pdf_rect, oc, media)
-            }
+            (Some(media), Some(oc)) if crop.is_expanded() => bleed_mask_strips(pdf_rect, oc, media),
             _ => Vec::new(),
         }
     };
@@ -642,14 +644,9 @@ fn apply_crop_to_page(
     if !mask_rects.is_empty() {
         let mut white_paths = Vec::with_capacity(mask_rects.len());
         for rect in mask_rects {
-            let path = PdfPagePathObject::new_rect(
-                document,
-                rect,
-                None,
-                None,
-                Some(PdfColor::WHITE),
-            )
-            .map_err(|error| error.to_string())?;
+            let path =
+                PdfPagePathObject::new_rect(document, rect, None, None, Some(PdfColor::WHITE))
+                    .map_err(|error| error.to_string())?;
             white_paths.push(path);
         }
         let mut page = document

@@ -636,6 +636,19 @@ impl App {
                 self.handle_set_margin_note_expand_all(expand_all);
                 Task::none()
             }
+            Message::SetTabBarMode(mode) => {
+                self.handle_set_tab_bar_mode(mode);
+                Task::none()
+            }
+            Message::TabOverflowHover(hovered) => {
+                self.handle_tab_overflow_hover(hovered);
+                Task::none()
+            }
+            Message::TabOverflowToggle => {
+                self.handle_tab_overflow_toggle();
+                Task::none()
+            }
+            Message::TabOverflowSelect(index) => self.select_tab_from_overflow(index),
             Message::ToggleRemember => {
                 self.handle_toggle_remember();
                 Task::none()

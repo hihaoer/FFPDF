@@ -456,7 +456,10 @@ pub fn margin_note_card_layout(
     let card = iced::Rectangle::new(tl, Size::new(card_w, card_h));
     let text_rect = iced::Rectangle::new(
         iced::Point::new(card.x + m.accent_bar + m.pad_x, card.y + m.pad_y),
-        Size::new(inner_w, (card.height - m.pad_y * 2.0).max(m.font_px * m.line_height)),
+        Size::new(
+            inner_w,
+            (card.height - m.pad_y * 2.0).max(m.font_px * m.line_height),
+        ),
     );
     (card, text_rect, m)
 }
@@ -487,10 +490,7 @@ pub fn margin_note_leader(
     let first = anchor_rect?;
     let text_mid_x = (min_x + max_x) * 0.5;
     let card_on_right = card.center_x() >= text_mid_x;
-    let attach_y = (card.y + 14.0).clamp(
-        card.y + card.height * 0.20,
-        card.y + card.height * 0.80,
-    );
+    let attach_y = (card.y + 14.0).clamp(card.y + card.height * 0.20, card.y + card.height * 0.80);
     let (start, end, dir) = if card_on_right {
         (
             iced::Point::new(first.x + first.width, first.center_y()),
@@ -838,7 +838,8 @@ impl Annotation {
             } => {
                 let (card, _, _) = margin_note_card_layout(*box_a, *box_b, content, self.style, tf);
                 let tl = tf.screen_to_vis(card.position());
-                let br = tf.screen_to_vis(iced::Point::new(card.x + card.width, card.y + card.height));
+                let br =
+                    tf.screen_to_vis(iced::Point::new(card.x + card.width, card.y + card.height));
                 VisRect::from_points(tl, br)
             }
         }

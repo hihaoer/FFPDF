@@ -20,9 +20,7 @@ use crate::ui::theme::{self, Palette};
 use super::bubble::BubblePalette;
 use super::color::{self, ColorTarget, rgba_to_color, rgba_with_opacity};
 use super::interaction::TextEditTarget;
-use super::model::{
-    EndpointStyle, LayerAction, RectBorderStyle, StrokePattern, measure_text_px,
-};
+use super::model::{EndpointStyle, LayerAction, RectBorderStyle, StrokePattern, measure_text_px};
 use super::paths;
 use super::state::{AnnotationMessage, AnnotationState};
 use super::tool::{TOOL_REGISTRY, ToolCapabilities, ToolDescriptor, ToolId};
@@ -48,7 +46,11 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
     let is_margin_note = matches!(edit.target, TextEditTarget::MarginNote { .. });
     let palette = app.palette;
     let font_px = font_px.clamp(8.0, 72.0);
-    let pad = if is_bubble || is_margin_note { 0.0 } else { 2.0 };
+    let pad = if is_bubble || is_margin_note {
+        0.0
+    } else {
+        2.0
+    };
 
     const PLACEHOLDER_ALPHA: f32 = 0.45;
     let (text_color, placeholder_color, border) = if is_bubble {
@@ -795,21 +797,20 @@ fn layer_order_bar(
     let can_down = pos > 1;
     let layer_btn = |label: &'static str, tip: &'static str, action: LayerAction, enabled: bool| {
         let color = if enabled { palette.text } else { palette.faint };
-        let btn = button(
-            container(text(label).size(11).color(color))
-                .width(Fill)
-                .center_y(22.0)
-                .align_x(Center),
-        )
-        .width(Fill)
-        .height(22)
-        .padding(0)
-        .on_press_maybe(
-            enabled.then_some(Message::Annotation(AnnotationMessage::ReorderSelected(
-                action,
-            ))),
-        )
-        .style(move |_, status| theme::ghost_button(palette, status, false));
+        let btn =
+            button(
+                container(text(label).size(11).color(color))
+                    .width(Fill)
+                    .center_y(22.0)
+                    .align_x(Center),
+            )
+            .width(Fill)
+            .height(22)
+            .padding(0)
+            .on_press_maybe(enabled.then_some(Message::Annotation(
+                AnnotationMessage::ReorderSelected(action),
+            )))
+            .style(move |_, status| theme::ghost_button(palette, status, false));
         crate::ui::tip(palette, btn, tip, tooltip::Position::Top)
     };
 
@@ -820,9 +821,7 @@ fn layer_order_bar(
                 .size(11)
                 .color(palette.muted),
             space().width(Fill),
-            text(format!("{pos}/{total}"))
-                .size(11)
-                .color(palette.faint),
+            text(format!("{pos}/{total}")).size(11).color(palette.faint),
         ]
         .spacing(4)
         .align_y(Center),
@@ -926,11 +925,21 @@ impl canvas::Program<Message> for CapSwatch {
         let (tip, dir_x, shaft_a, shaft_b) = if self.is_end {
             let trim = paths::endpoint_cap_metrics(self.cap, 1.5, 0.6, x1 - x0)
                 .map_or(0.0, |m| m.shaft_trim.min((x1 - x0) * 0.55));
-            (Point::new(x1, y), 1.0_f32, Point::new(x0, y), Point::new(x1 - trim, y))
+            (
+                Point::new(x1, y),
+                1.0_f32,
+                Point::new(x0, y),
+                Point::new(x1 - trim, y),
+            )
         } else {
             let trim = paths::endpoint_cap_metrics(self.cap, 1.5, 0.6, x1 - x0)
                 .map_or(0.0, |m| m.shaft_trim.min((x1 - x0) * 0.55));
-            (Point::new(x0, y), -1.0_f32, Point::new(x0 + trim, y), Point::new(x1, y))
+            (
+                Point::new(x0, y),
+                -1.0_f32,
+                Point::new(x0 + trim, y),
+                Point::new(x1, y),
+            )
         };
 
         frame.stroke(

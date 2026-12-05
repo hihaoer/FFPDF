@@ -2,7 +2,9 @@
 
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
 use iced::widget::{button, column, container, mouse_area, row, space, text};
-use iced::{Border, Center, Color, Element, Fill, Padding, Point, Rectangle, Size, Vector, border, mouse};
+use iced::{
+    Border, Center, Color, Element, Fill, Padding, Point, Rectangle, Size, Vector, border, mouse,
+};
 
 use crate::annotation::geometry::NormPoint;
 use crate::annotation::model::{AnnotationId, LayerAction, PageSourceId};
@@ -124,7 +126,8 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                     .padding(0)
                     .on_press(Message::ContextMenuAction(Action::Highlight(rgba)))
                     .style(move |_, status| {
-                        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                        let hovered =
+                            matches!(status, button::Status::Hovered | button::Status::Pressed);
                         button::Style {
                             background: Some(swatch_color.into()),
                             border: Border {
@@ -349,7 +352,10 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                     palette,
                 ),
                 row_action(
-                    lang.pick("从文件插入（PDF / 图片）…", "Insert from File (PDF / Image)…"),
+                    lang.pick(
+                        "从文件插入（PDF / 图片）…",
+                        "Insert from File (PDF / Image)…"
+                    ),
                     "",
                     Some(Action::InsertFileAt(anchor_slot.saturating_add(1))),
                     palette,
@@ -399,7 +405,10 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                     palette,
                 ),
                 row_action(
-                    lang.pick("从文件插入（PDF 或图片）…", "Insert from File (PDF or Image)…"),
+                    lang.pick(
+                        "从文件插入（PDF 或图片）…",
+                        "Insert from File (PDF or Image)…"
+                    ),
                     "",
                     Some(Action::InsertFileAt(*slot)),
                     palette,
@@ -416,14 +425,17 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
     };
 
     const MARGIN: f32 = 8.0;
-    let left = anchor
-        .x
-        .clamp(MARGIN, (window_size.width - card_width - MARGIN).max(MARGIN));
+    let left = anchor.x.clamp(
+        MARGIN,
+        (window_size.width - card_width - MARGIN).max(MARGIN),
+    );
     let top = if anchor.y + est_height + MARGIN <= window_size.height {
         anchor.y.max(MARGIN)
     } else {
-        (anchor.y - est_height)
-            .clamp(MARGIN, (window_size.height - est_height - MARGIN).max(MARGIN))
+        (anchor.y - est_height).clamp(
+            MARGIN,
+            (window_size.height - est_height - MARGIN).max(MARGIN),
+        )
     };
 
     let backdrop = mouse_area(space().width(Fill).height(Fill))

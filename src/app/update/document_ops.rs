@@ -206,11 +206,7 @@ impl App {
         }
         let page_count = self.tab.order.as_sources().len() as u32;
         let slot = slot.min(page_count);
-        let ref_slot = if slot > 0 {
-            (slot - 1) as usize
-        } else {
-            0
-        };
+        let ref_slot = if slot > 0 { (slot - 1) as usize } else { 0 };
         let (width_pt, height_pt) = doc
             .pages
             .get(ref_slot)
@@ -253,7 +249,9 @@ impl App {
         Task::perform(
             async move {
                 let mut picker = rfd::AsyncFileDialog::new()
-                    .set_title(lang.pick("选择要插入的 PDF 或图片", "Choose PDF or Image to Insert"))
+                    .set_title(
+                        lang.pick("选择要插入的 PDF 或图片", "Choose PDF or Image to Insert"),
+                    )
                     .add_filter(
                         lang.pick("支持的文档", "Supported documents"),
                         &[&["pdf"][..], crate::formats::IMAGES].concat(),

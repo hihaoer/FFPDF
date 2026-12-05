@@ -290,12 +290,7 @@ pub fn dash_segments(pattern: StrokePattern, stroke_px: f32, dash_scale: f32) ->
         StrokePattern::Dashed => vec![w * 3.6 * s, w * 2.4 * s],
         StrokePattern::LongDash => vec![w * 7.2 * s, w * 3.0 * s],
         StrokePattern::Dotted => vec![(w * 0.65).max(1.0), (w * 2.1 * s).max(2.0)],
-        StrokePattern::DashDot => vec![
-            w * 4.6 * s,
-            w * 2.2 * s,
-            (w * 0.75).max(1.0),
-            w * 2.2 * s,
-        ],
+        StrokePattern::DashDot => vec![w * 4.6 * s, w * 2.2 * s, (w * 0.75).max(1.0), w * 2.2 * s],
     };
     Some(raw)
 }

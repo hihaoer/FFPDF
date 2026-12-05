@@ -348,51 +348,50 @@ pub fn action_bar(app: &App) -> Option<Element<'_, Message>> {
         .spacing(8)
         .align_y(Center);
 
-    let bottom_row = row![
-        presets_row,
-        width_slider,
-        text(dims_label)
-            .size(11)
-            .color(palette.muted)
-            .wrapping(text::Wrapping::None),
-        divider(),
-        crate::ui::tactile::press_bounce(
-            button(
-                text(lang.pick("还原原宽", "Restore"))
-                    .size(12)
-                    .color(if has_existing_crop {
+    let bottom_row =
+        row![
+            presets_row,
+            width_slider,
+            text(dims_label)
+                .size(11)
+                .color(palette.muted)
+                .wrapping(text::Wrapping::None),
+            divider(),
+            crate::ui::tactile::press_bounce(
+                button(text(lang.pick("还原原宽", "Restore")).size(12).color(
+                    if has_existing_crop {
                         palette.text
                     } else {
                         palette.faint
-                    }),
-            )
-            .padding([5, 9])
-            .on_press_maybe(has_existing_crop.then_some(Message::ExpandReset))
-            .style(move |_, status| theme::ghost_button(palette, status, false)),
-        ),
-        crate::ui::tactile::press_bounce(
-            button(
-                text(lang.pick("取消", "Cancel"))
-                    .size(12)
-                    .color(palette.muted),
-            )
-            .padding([5, 9])
-            .on_press(Message::ExpandCancel)
-            .style(move |_, status| theme::ghost_button(palette, status, false)),
-        ),
-        crate::ui::tactile::press_bounce(
-            button(
-                text(lang.pick("应用加宽", "Apply"))
-                    .size(12)
-                    .font(crate::ui::strong()),
-            )
-            .padding([5, 13])
-            .on_press_maybe(can_apply.then_some(Message::ExpandApply))
-            .style(move |_, status| theme::primary_button(palette, status)),
-        ),
-    ]
-    .spacing(8)
-    .align_y(Center);
+                    }
+                ),)
+                .padding([5, 9])
+                .on_press_maybe(has_existing_crop.then_some(Message::ExpandReset))
+                .style(move |_, status| theme::ghost_button(palette, status, false)),
+            ),
+            crate::ui::tactile::press_bounce(
+                button(
+                    text(lang.pick("取消", "Cancel"))
+                        .size(12)
+                        .color(palette.muted),
+                )
+                .padding([5, 9])
+                .on_press(Message::ExpandCancel)
+                .style(move |_, status| theme::ghost_button(palette, status, false)),
+            ),
+            crate::ui::tactile::press_bounce(
+                button(
+                    text(lang.pick("应用加宽", "Apply"))
+                        .size(12)
+                        .font(crate::ui::strong()),
+                )
+                .padding([5, 13])
+                .on_press_maybe(can_apply.then_some(Message::ExpandApply))
+                .style(move |_, status| theme::primary_button(palette, status)),
+            ),
+        ]
+        .spacing(8)
+        .align_y(Center);
 
     let capsule = container(column![top_row, bottom_row].spacing(6).align_x(Center))
         .padding([8, 12])
@@ -435,7 +434,9 @@ impl ExpandOverlay {
         let dx = p.width * self.ratio;
         let dy = p.height * self.ratio;
         match self.direction {
-            ExpandDirection::Right => Rectangle::new(p.position(), Size::new(p.width + dx, p.height)),
+            ExpandDirection::Right => {
+                Rectangle::new(p.position(), Size::new(p.width + dx, p.height))
+            }
             ExpandDirection::Left => {
                 Rectangle::new(Point::new(p.x - dx, p.y), Size::new(p.width + dx, p.height))
             }
@@ -600,14 +601,10 @@ impl Widget<Message, iced::Theme, iced::Renderer> for ExpandOverlay {
         let exp = self.expanded_bounds();
         let accent = self.palette.accent;
 
-        let to_win = |r: Rectangle| {
-            Rectangle::new(Point::new(origin.x + r.x, origin.y + r.y), r.size())
-        };
+        let to_win =
+            |r: Rectangle| Rectangle::new(Point::new(origin.x + r.x, origin.y + r.y), r.size());
 
-        let margin_fill = Color {
-            a: 0.22,
-            ..accent
-        };
+        let margin_fill = Color { a: 0.22, ..accent };
 
         // Paint only the newly added margin strip(s) outside the original page.
         let mut strips = Vec::new();
@@ -703,7 +700,10 @@ mod tests {
 
     #[test]
     fn parse_page_range_handles_single_ranges_reversed_and_chinese_commas() {
-        assert_eq!(parse_page_range("1, 3-5，8-6, 99, 0", 10), vec![0, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(
+            parse_page_range("1, 3-5，8-6, 99, 0", 10),
+            vec![0, 2, 3, 4, 5, 6, 7]
+        );
         assert_eq!(format_page_range(&[0, 2, 3, 4, 5, 6, 7]), "1, 3-8");
         assert_eq!(parse_page_range("", 5), Vec::<u32>::new());
     }

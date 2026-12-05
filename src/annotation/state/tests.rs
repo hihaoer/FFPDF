@@ -1610,11 +1610,7 @@ fn line_and_arrow_anchor_insert_drag_delete_and_style_round_trip() {
     ));
 
     // Double-clicking the control point removes it and restores straight arrow.
-    assert!(
-        state
-            .pointer_down(hit_at(250.0, 420.0), true)
-            .recorded_edit
-    );
+    assert!(state.pointer_down(hit_at(250.0, 420.0), true).recorded_edit);
     match &state.selected_annotation().unwrap().shape {
         Shape::Arrow { control_points, .. } => assert!(control_points.is_empty()),
         other => panic!("expected straight Arrow, got {other:?}"),
@@ -1665,7 +1661,9 @@ fn wavy_rect_and_layer_z_order_reorder_and_rasterize_cleanly() {
     // Send top rect (ids[2]) backward -> middle (2/3).
     assert!(
         state
-            .update(AnnotationMessage::ReorderSelected(LayerAction::SendBackward))
+            .update(AnnotationMessage::ReorderSelected(
+                LayerAction::SendBackward
+            ))
             .recorded_edit
     );
     assert_eq!(order(&state), vec![ids[0], ids[2], ids[1]]);
@@ -1683,7 +1681,9 @@ fn wavy_rect_and_layer_z_order_reorder_and_rasterize_cleanly() {
     // Bring to front -> back to top (3/3).
     assert!(
         state
-            .update(AnnotationMessage::ReorderSelected(LayerAction::BringToFront))
+            .update(AnnotationMessage::ReorderSelected(
+                LayerAction::BringToFront
+            ))
             .recorded_edit
     );
     assert_eq!(order(&state), vec![ids[0], ids[1], ids[2]]);
@@ -1696,9 +1696,12 @@ fn wavy_rect_and_layer_z_order_reorder_and_rasterize_cleanly() {
 
     // Offscreen tiny-skia rasterizer renders wavy + dash-dot rectangles with real pixels.
     let anns = state.page_annotations(0).unwrap();
-    let (_, pixmap) =
-        super::super::rasterize::render_annotations_tight_pixmap(anns, Size::new(612.0, 792.0), 144.0)
-            .expect("wavy rectangles should rasterize");
+    let (_, pixmap) = super::super::rasterize::render_annotations_tight_pixmap(
+        anns,
+        Size::new(612.0, 792.0),
+        144.0,
+    )
+    .expect("wavy rectangles should rasterize");
     let opaque_px = pixmap
         .data()
         .as_chunks::<4>()
@@ -1706,7 +1709,10 @@ fn wavy_rect_and_layer_z_order_reorder_and_rasterize_cleanly() {
         .iter()
         .filter(|px| px[3] > 20)
         .count();
-    assert!(opaque_px > 500, "expected visible wavy stroke pixels, got {opaque_px}");
+    assert!(
+        opaque_px > 500,
+        "expected visible wavy stroke pixels, got {opaque_px}"
+    );
 }
 
 #[test]
@@ -1766,7 +1772,11 @@ fn polygon_and_curve_magnetic_close_fill_vertex_edit_and_rasterize() {
     assert!(state.pop_multipoint_vertex());
     assert_eq!(state.multipoint_draft_on(0).unwrap().points.len(), 3);
     // Click within 12px of start (120, 460) closes the smooth loop!
-    assert!(state.pointer_down(hit_at(124.0, 465.0), false).recorded_edit);
+    assert!(
+        state
+            .pointer_down(hit_at(124.0, 465.0), false)
+            .recorded_edit
+    );
     match &state.selected_annotation().unwrap().shape {
         Shape::Curve { points, closed } => {
             assert_eq!(points.len(), 3);
@@ -1802,5 +1812,8 @@ fn polygon_and_curve_magnetic_close_fill_vertex_edit_and_rasterize() {
         .iter()
         .filter(|px| px[3] > 20)
         .count();
-    assert!(opaque_px > 2_000, "expected filled polygon/curve pixels, got {opaque_px}");
+    assert!(
+        opaque_px > 2_000,
+        "expected filled polygon/curve pixels, got {opaque_px}"
+    );
 }
