@@ -45,7 +45,7 @@ pub(super) const TAB_DETACH_DISTANCE: f32 = 32.0;
 /// Hysteresis distance (in logical pixels) inside which a torn-off tab snaps back.
 pub(super) const TAB_REATTACH_DISTANCE: f32 = 22.0;
 
-/// Active pointer drag gesture on a tab in the tab bar.
+/// Active pointer drag gesture on a tab in the tab bar or overflow dropdown.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TabDrag {
     pub index: usize,
@@ -58,6 +58,11 @@ pub(crate) struct TabDrag {
     pub detached: bool,
     /// Bidirectional morph progress (`0.0` = tab capsule, `1.0` = mini app window).
     pub detach_morph: Tween,
+    /// `true` when initiated by long-pressing an item in the overflow dropdown list.
+    pub from_overflow: bool,
+    /// Target visible slot (`0..MAX_DROPDOWN_VISIBLE_TABS`) when dragging an overflow
+    /// item over the top tab bar (`None` = drop onto the main reader canvas).
+    pub overflow_target_slot: Option<usize>,
 }
 
 /// Complete self-contained state of a single document tab (active or dormant).
@@ -603,14 +608,76 @@ impl App {
     /// top-bar slot 5 (index 4 among live tabs) so it becomes immediately visible,
     /// and closes the dropdown smoothly.
     pub(super) fn select_tab_from_overflow(&mut self, index: usize) -> Task<Message> {
+        let target_pos = crate::ui::tabs::MAX_DROPDOWN_VISIBLE_TABS.saturating_sub(1);
+        self.move_and_select_overflow_tab(index, target_pos)
+    }
+
+    /// Moves a tab from `index` into visible top-bar position `target_live_pos`
+    /// (`0..MAX_DROPDOWN_VISIBLE_TABS`), naturally shifting any displaced 5th tab
+    /// into the overflow dropdown, then activates it.
+    pub(super) fn move_and_select_overflow_tab(
+        &mut self,
+        index: usize,
+        target_live_pos: usize,
+    ) -> Task<Message> {
         self.tab_overflow_hovered = false;
         self.tab_overflow_close_at = None;
         self.tab_overflow_motion
             .retarget(0.0, motion::duration::TAB_DROPDOWN_CLOSE);
 
+        if index >= self.tab_slots.len() || self.tab_slots[index].closing {
+            return Task::none();
+        }
         let task = self.select_tab(index);
-        self.bubble_active_tab_into_top_bar();
+        if self.active_tab != index {
+            return task;
+        }
+        let live: Vec<usize> = self
+            .tab_slots
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, slot)| (!slot.closing).then_some(idx))
+            .collect();
+        if live.len() > 1 {
+            let max_pos = crate::ui::tabs::MAX_DROPDOWN_VISIBLE_TABS
+                .min(live.len())
+                .saturating_sub(1);
+            let clamped_pos = target_live_pos.min(max_pos);
+            let target_idx = live[clamped_pos];
+            let active_idx = self.active_tab;
+            if active_idx != target_idx && active_idx < self.tab_slots.len() {
+                let slot = self.tab_slots.remove(active_idx);
+                let insert_at = if active_idx < target_idx {
+                    target_idx.saturating_sub(1)
+                } else {
+                    target_idx
+                }
+                .min(self.tab_slots.len());
+                self.tab_slots.insert(insert_at, slot);
+                self.active_tab = insert_at;
+                self.hovered_tab = None;
+                self.sync_instance_documents();
+            }
+        }
         task
+    }
+
+    pub(super) fn tab_overflow_press(&mut self, index: usize) -> Task<Message> {
+        if index >= self.tab_slots.len() || self.tab_slots[index].closing {
+            return Task::none();
+        }
+        self.tab_drag = Some(TabDrag {
+            index,
+            start: None,
+            current: None,
+            grab_offset_x: None,
+            moved: false,
+            detached: false,
+            detach_morph: Tween::new(0.0),
+            from_overflow: true,
+            overflow_target_slot: None,
+        });
+        super::native_window::set_window_movable_task(false)
     }
 
     /// Ensures the active tab is visible within the first `MAX_DROPDOWN_VISIBLE_TABS`
@@ -881,6 +948,8 @@ impl App {
             moved: false,
             detached: false,
             detach_morph: Tween::new(0.0),
+            from_overflow: false,
+            overflow_target_slot: None,
         });
         Task::batch([
             select_task,
@@ -898,6 +967,41 @@ impl App {
         }
         let start = *drag.start.get_or_insert(position);
         drag.current = Some(position);
+
+        if drag.from_overflow {
+            if !drag.moved && start.distance(position) >= TAB_DRAG_START_THRESHOLD {
+                drag.moved = true;
+                self.hovered_tab = None;
+                self.tab_overflow_hovered = false;
+                self.tab_overflow_close_at = None;
+                self.tab_overflow_motion
+                    .retarget(0.0, motion::duration::TAB_DROPDOWN_CLOSE);
+            }
+            if drag.moved {
+                let bar = ui::tabs::bar_rect(self, self.window_size.width);
+                let live_count = self.live_tab_count();
+                let visible_count = live_count.clamp(1, ui::tabs::MAX_DROPDOWN_VISIBLE_TABS);
+                let tabs_w = if live_count > ui::tabs::MAX_DROPDOWN_VISIBLE_TABS {
+                    (bar.width - ui::tabs::OVERFLOW_BUTTON_WIDTH - 4.0).max(48.0)
+                } else {
+                    bar.width.max(48.0)
+                };
+                let over_bar_y = position.y >= (bar.y - 12.0).max(0.0)
+                    && position.y <= bar.y + bar.height + 28.0;
+                let over_bar_x = position.x >= bar.x - 16.0 && position.x <= bar.x + tabs_w + 16.0;
+                if over_bar_y && over_bar_x {
+                    let slot_w = (tabs_w / visible_count as f32).max(1.0);
+                    let rel_x = (position.x - bar.x).clamp(0.0, (tabs_w - 1.0).max(0.0));
+                    let target_pos = ((rel_x / slot_w).floor() as usize).min(visible_count - 1);
+                    drag.overflow_target_slot = Some(target_pos);
+                } else {
+                    drag.overflow_target_slot = None;
+                }
+            }
+            self.tab_drag = Some(drag);
+            return;
+        }
+
         if drag.grab_offset_x.is_none() {
             let live_indices: Vec<usize> = self
                 .tab_slots
@@ -999,6 +1103,16 @@ impl App {
         let Some(drag) = self.tab_drag.take() else {
             return restore_movable;
         };
+        if drag.from_overflow {
+            let target_pos = if drag.moved {
+                drag.overflow_target_slot
+                    .unwrap_or_else(|| ui::tabs::MAX_DROPDOWN_VISIBLE_TABS.saturating_sub(1))
+            } else {
+                ui::tabs::MAX_DROPDOWN_VISIBLE_TABS.saturating_sub(1)
+            };
+            let switch_task = self.move_and_select_overflow_tab(drag.index, target_pos);
+            return Task::batch([restore_movable, switch_task]);
+        }
         if drag.detached {
             return Task::batch([restore_movable, self.detach_tab_to_window(drag.index)]);
         }

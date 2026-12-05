@@ -48,6 +48,7 @@ icons! {
     Pin => "pin",
     Export => "external-link",
     Settings => "settings",
+    ChevronLeft => "chevron-left",
     ChevronRight => "chevron-right",
     ChevronDown => "chevron-down",
     ArrowLeft => "arrow-left",

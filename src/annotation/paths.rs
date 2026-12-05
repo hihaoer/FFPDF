@@ -705,8 +705,8 @@ pub fn emit_squiggly_line<S: PathSink>(sink: &mut S, x0: f32, x1: f32, y: f32, u
     if span < 1.0 {
         return;
     }
-    let half_wave = (3.0 * unit_px).max(2.0);
-    let amp = (1.5 * unit_px).max(1.0);
+    let half_wave = (2.8 * unit_px).max(2.0);
+    let amp = (1.15 * unit_px).max(0.85);
     let count = (span / half_wave).round().max(1.0) as usize;
     let step = span / count as f32;
     sink.move_to(x0, y);
@@ -717,6 +717,30 @@ pub fn emit_squiggly_line<S: PathSink>(sink: &mut S, x0: f32, x1: f32, y: f32, u
         let dir = if i % 2 == 0 { -1.0 } else { 1.0 };
         sink.quad_to(cx, y + dir * amp * 1.4, ex, y);
     }
+}
+
+/// Computes the unpadded screen-space glyph-box rectangle for a single text
+/// markup quad, used by underline/squiggly/strikeout so lines hug the selected
+/// text's baseline without drifting onto the line below.
+pub fn text_markup_rect_screen(a: NormPoint, b: NormPoint, tf: PaperFrame) -> Rectangle {
+    let p0 = tf.norm_to_screen(a);
+    let p1 = tf.norm_to_screen(b);
+    Rectangle::new(
+        Point::new(p0.x.min(p1.x), p0.y.min(p1.y)),
+        Size::new((p1.x - p0.x).abs(), (p1.y - p0.y).abs()),
+    )
+}
+
+/// Vertical screen coordinate for underline (`squiggly = false`) or squiggly
+/// underline (`squiggly = true`), tucked cleanly under the glyph descender line
+/// without touching the top of the next text row.
+pub fn text_underline_y(raw_rect: Rectangle, unit_px: f32, squiggly: bool) -> f32 {
+    let lift = if squiggly {
+        (raw_rect.height * 0.14).clamp(1.2 * unit_px, 3.6 * unit_px)
+    } else {
+        (raw_rect.height * 0.16).clamp(1.4 * unit_px, 4.0 * unit_px)
+    };
+    raw_rect.y + (raw_rect.height - lift).max(raw_rect.height * 0.65)
 }
 
 /// Computes the screen-space rectangle and corner radius for a single highlight quad,

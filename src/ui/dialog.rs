@@ -479,7 +479,7 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
             ABOUT_ROW_BLEED,
             button(
                 row![
-                    text(lang.pick("关于 Folio Flow", "About Folio Flow")).size(13),
+                    text(lang.pick("关于 FFPDF", "About FFPDF")).size(13),
                     space().width(Fill),
                     super::icon::Icon::ChevronRight.view(16.0, p.muted)
                 ]
@@ -528,15 +528,15 @@ fn view_about<'a>(app: &'a App, content: Column<'a, Message>) -> Column<'a, Mess
             container(
                 column![
                     super::icon::app_icon(68.0),
-                    text("Folio Flow").size(23),
+                    text("FFPDF").size(23),
                     text(lang.version(env!("FOLIO_DISPLAY_VERSION")))
                         .size(12)
                         .color(p.faint)
                         .width(Fill)
                         .align_x(Center),
                     text(lang.pick(
-                        "轻盈的 PDF 阅读与页面编辑工具。\n让阅读、整理与导出更顺手。",
-                        "A lightweight PDF reader and page editor.\nBuilt for effortless reading, organizing, and exporting.",
+                        "轻盈高效的 PDF 阅读器与编辑工具箱。\n基于开源项目 Folio Flow 构建的新一代 PDF 阅读、批注与整理工具。",
+                        "A lightweight, capable PDF reader and editor toolbox.\nA new project built on the open-source Folio Flow for reading, annotating, and organizing PDFs.",
                     ))
                     .size(13)
                     .color(p.muted)
@@ -544,7 +544,7 @@ fn view_about<'a>(app: &'a App, content: Column<'a, Message>) -> Column<'a, Mess
                     row![
                         secondary_button(
                             p,
-                            lang.pick("项目主页 ↗", "Project Home ↗"),
+                            lang.pick("上游 Folio Flow ↗", "Upstream Folio Flow ↗"),
                             Message::OpenProject(false),
                         ),
                         secondary_button(
@@ -2114,7 +2114,7 @@ mod tests {
             super::super::view_at(&mac_app, size),
         );
         assert!(mac_ui.find("默认 PDF 阅读器").is_err());
-        assert!(mac_ui.find("关于 Folio Flow").is_ok());
+        assert!(mac_ui.find("关于 FFPDF").is_ok());
 
         let (mut win_app, _) = App::boot(Options {
             chrome: Some(theme::ChromeStyle::Windows),

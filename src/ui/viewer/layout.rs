@@ -199,6 +199,11 @@ impl Viewer {
     }
 
     #[cfg(test)]
+    pub fn scroll_x(&self) -> f64 {
+        self.scroll_x
+    }
+
+    #[cfg(test)]
     pub fn fit(&self) -> Fit {
         self.fit
     }
@@ -653,6 +658,11 @@ impl Viewer {
 
     pub fn scroll_to_fraction(&mut self, fraction: f32) {
         self.scroll_y = self.max_scroll().1 * fraction.clamp(0.0, 1.0) as f64;
+        self.clamp();
+    }
+
+    pub fn scroll_x_to_fraction(&mut self, fraction: f32) {
+        self.scroll_x = self.max_scroll().0 * fraction.clamp(0.0, 1.0) as f64;
         self.clamp();
     }
 

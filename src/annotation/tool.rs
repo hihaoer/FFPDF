@@ -256,8 +256,8 @@ pub const TOOL_REGISTRY: &[ToolDescriptor] = &[
         id: ToolId::Polygon,
         group: ToolGroup::Shape,
         icon: Icon::Polygon,
-        label_zh: "线段多边形（近起点磁吸闭合）",
-        label_en: "Polygon (snap to start to close)",
+        label_zh: "线段多边形",
+        label_en: "Polygon",
         shortcut: Some('p'),
         status: ToolStatus::Ready,
         capabilities: ToolCapabilities {
@@ -274,8 +274,8 @@ pub const TOOL_REGISTRY: &[ToolDescriptor] = &[
         id: ToolId::Curve,
         group: ToolGroup::Shape,
         icon: Icon::Curve,
-        label_zh: "曲线（近起点磁吸闭合）",
-        label_en: "Curve (snap to start to close)",
+        label_zh: "曲线",
+        label_en: "Curve",
         shortcut: Some('u'),
         status: ToolStatus::Ready,
         capabilities: ToolCapabilities {

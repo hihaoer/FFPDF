@@ -2321,7 +2321,7 @@ fn shows_a_document_given_at_start_up() {
     });
 
     assert!(app.tab.opening.is_none());
-    assert_eq!(app.title(), "Sample Document — Folio Flow");
+    assert_eq!(app.title(), "Sample Document — FFPDF");
     assert_eq!(app.tab.viewer.current_page(), 1);
     assert_eq!(app.tab.page_input, "2");
     assert_eq!(app.sidebar.tab, sidebar::Tab::Pages);
@@ -2951,7 +2951,7 @@ fn language_switch_updates_toasts_and_views() {
 
     let _ = app.update(Message::SetLanguage(Language::En));
     assert_eq!(app.language, Language::En);
-    assert_eq!(app.theme().name(), "Folio Flow Dark");
+    assert_eq!(app.theme().name(), "FFPDF Dark");
 
     let _ = app.update(Message::ToggleImmersive);
     assert!(
@@ -3052,7 +3052,7 @@ fn close_document_menu_item_closes_active_document_without_exiting() {
 
     let _ = app.update(Message::CloseDocument);
     assert!(app.document().is_none());
-    assert_eq!(app.title(), "Folio Flow");
+    assert_eq!(app.title(), "FFPDF");
     assert!(!app.more_open);
     assert!(app.tab.page_input.is_empty());
 
@@ -5329,4 +5329,183 @@ fn tab_bar_dropdown_mode_caps_five_eases_under_400ms_and_bubbles_to_slot_five() 
     let _ = app.update(Message::SetTabBarMode(TabBarMode::ClassicInline));
     assert_eq!(app.hidden.tab_bar_mode, TabBarMode::ClassicInline);
     assert!(ui::tabs::overflow_dropdown_view(&app, size).is_none());
+}
+
+#[test]
+fn overflow_dropdown_drag_to_first_slot_and_main_canvas() {
+    use super::tabs::TabSlot;
+    let (mut app, _) = App::boot(Options {
+        demo_tabs: true,
+        chrome: Some(theme::ChromeStyle::Windows),
+        window_size: Some(Size::new(1360.0, 870.0)),
+        ..Options::default()
+    });
+    app.tab_slots = (1..=7)
+        .map(|i| TabSlot::demo(format!("paper-{i}.pdf"), false))
+        .collect();
+    app.active_tab = 0;
+
+    // 1. Long-press 7th tab (index 6) in overflow dropdown and drag to slot 0 (1st position).
+    let bar = ui::tabs::bar_rect(&app, 1360.0);
+    let _ = app.update(Message::TabOverflowPress(6));
+    let _ = app.update(Message::TabDragMove(Point::new(bar.x + 200.0, bar.y + 80.0)));
+    let _ = app.update(Message::TabDragMove(Point::new(bar.x + 12.0, bar.y + 12.0)));
+    assert_eq!(
+        app.tab_drag.and_then(|d| d.overflow_target_slot),
+        Some(0),
+        "dragging over 1st top-bar slot should preview slot 0"
+    );
+    let _ = app.update(Message::TabDragRelease);
+
+    assert_eq!(app.active_tab, 0);
+    assert_eq!(app.tab_slots[0].title, "paper-7.pdf");
+    assert_eq!(app.tab_slots[1].title, "paper-1.pdf");
+    assert_eq!(app.tab_slots[4].title, "paper-4.pdf");
+    // Former 5th tab ("paper-5.pdf") naturally shifted into index 5 (overflow dropdown).
+    assert_eq!(app.tab_slots[5].title, "paper-5.pdf");
+
+    // 2. Dragging an overflow tab onto the main reader canvas switches to it in slot 5 (index 4).
+    let _ = app.update(Message::TabOverflowPress(6)); // "paper-6.pdf"
+    let _ = app.update(Message::TabDragMove(Point::new(bar.x + 200.0, bar.y + 80.0)));
+    let _ = app.update(Message::TabDragMove(Point::new(680.0, 440.0)));
+    assert_eq!(app.tab_drag.and_then(|d| d.overflow_target_slot), None);
+    let _ = app.update(Message::TabDragRelease);
+
+    assert_eq!(app.active_tab, 4);
+    assert_eq!(app.tab_slots[4].title, "paper-6.pdf");
+    assert_eq!(app.tab_slots[5].title, "paper-4.pdf");
+}
+
+#[test]
+fn context_menus_survive_harmless_background_messages_and_live_right_click() {
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        window_size: Some(Size::new(1360.0, 870.0)),
+        ..Options::default()
+    });
+    settle(&mut app, |a| a.tab.opening.is_none() && a.document().is_some());
+    app.sidebar.open = true;
+    app.motion.sidebar.value = 1.0;
+    app.motion.sidebar.target = 1.0;
+
+    // 1. Sidebar right-click menu survives ModifiersChanged, SidebarPagesFrame, and TabHover.
+    let _ = app.update(Message::SidebarPageContextMenu {
+        source: 0,
+        window_at: Point::new(100.0, 240.0),
+    });
+    assert!(matches!(
+        app.context_menu,
+        Some(ui::context_menu::ContextMenu::SidebarPage { .. })
+    ));
+    let _ = app.update(Message::Key(keyboard::Event::ModifiersChanged(
+        keyboard::Modifiers::default(),
+    )));
+    let _ = app.update(Message::SidebarPagesFrame {
+        size: Size::new(220.0, 600.0),
+        bounds: Rectangle::new(Point::new(12.0, 110.0), Size::new(220.0, 600.0)),
+        animating: false,
+    });
+    let _ = app.update(Message::TabHover {
+        index: 0,
+        hovered: false,
+    });
+    let _ = app.update(Message::WindowFocus(true));
+    assert!(
+        matches!(
+            app.context_menu,
+            Some(ui::context_menu::ContextMenu::SidebarPage { .. })
+        ),
+        "harmless background events must not dismiss an active context menu"
+    );
+
+    // 2. Real iced_test Simulator right-click on sidebar thumbnail emits SidebarPageContextMenu.
+    let _ = app.update(Message::Escape);
+    assert!(app.context_menu.is_none());
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(1360.0, 870.0),
+        app.view(),
+    );
+    ui.point_at(Point::new(100.0, 220.0));
+    ui.simulate([iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+        iced::mouse::Button::Right,
+    ))]);
+    let msgs: Vec<_> = ui.into_messages().collect();
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, Message::SidebarPageContextMenu { .. })),
+        "live right-click on sidebar thumbnail must publish SidebarPageContextMenu: {msgs:?}"
+    );
+}
+
+#[test]
+fn polygon_shift_click_commits_constrained_horizontal_or_vertical_vertex() {
+    let mut state = crate::annotation::AnnotationState::default();
+    state.mode_open = true;
+    let _ = state.update(AnnotationMessage::SelectTool(
+        crate::annotation::tool::ToolId::Polygon,
+    ));
+    let view = crate::annotation::geometry::PageView::new(
+        Rectangle::new(Point::ORIGIN, Size::new(600.0, 800.0)),
+        Size::new(600.0, 800.0),
+        0,
+        crate::engine::NormalizedCrop::FULL,
+    );
+    let hit = |x: f32, y: f32| crate::annotation::state::make_page_hit(0, view, Point::new(x, y));
+
+    let _ = state.pointer_down_with_mods(hit(100.0, 200.0), false, false, false);
+    // Slightly off-horizontal cursor (300, 212) while holding Shift -> must lock y == 200.
+    let _ = state.pointer_down_with_mods(hit(300.0, 212.0), false, false, true);
+    let draft = state.multipoint_draft_on(0).expect("active polygon draft");
+    assert_eq!(draft.points.len(), 2);
+    let p0 = view.paper_norm_to_screen(draft.points[0]);
+    let p1 = view.paper_norm_to_screen(draft.points[1]);
+    assert!(
+        (p1.y - p0.y).abs() < 0.5,
+        "Shift-constrained polygon vertex must stay strictly horizontal: p0={p0:?}, p1={p1:?}"
+    );
+}
+
+#[test]
+fn text_underline_hugs_glyph_bottom_and_horizontal_scrollbar_tracks_wide_pages() {
+    let tf = crate::annotation::geometry::PaperFrame {
+        rect: Rectangle::new(Point::ORIGIN, Size::new(600.0, 800.0)),
+        page_points: Size::new(600.0, 800.0),
+    };
+    let a = crate::annotation::geometry::NormPoint::new(0.1, 0.2);
+    let b = crate::annotation::geometry::NormPoint::new(0.4, 0.22);
+    let raw = crate::annotation::paths::text_markup_rect_screen(a, b, tf);
+    let (hl_rect, _) = crate::annotation::paths::highlight_quad_screen(a, b, tf, 1.0);
+    let ul_y = crate::annotation::paths::text_underline_y(raw, 1.0, false);
+    let sq_y = crate::annotation::paths::text_underline_y(raw, 1.0, true);
+    assert!(
+        ul_y < raw.y + raw.height && ul_y < hl_rect.y + hl_rect.height - 1.5,
+        "underline must sit tucked against the glyph bottom, not below highlight padding"
+    );
+    assert!(
+        sq_y < raw.y + raw.height && sq_y < hl_rect.y + hl_rect.height - 1.5,
+        "squiggly must sit tucked against the glyph bottom"
+    );
+
+    // Horizontal scrolling works when zoomed wider than viewport.
+    let mut viewer = crate::ui::viewer::Viewer::default();
+    viewer.set_viewport(Size::new(500.0, 700.0));
+    viewer.set_document(Arc::new(crate::engine::DocInfo {
+        id: 1,
+        path: PathBuf::new(),
+        title: String::new(),
+        pages: vec![
+            crate::engine::PageSize {
+                width: 600.0,
+                height: 800.0,
+            };
+            2
+        ],
+        outline: Vec::new(),
+    }));
+    viewer.zoom_to(2.0, None);
+    viewer.scroll_x_to_fraction(1.0);
+    assert!(viewer.scroll_x() > 100.0);
+    viewer.scroll_x_to_fraction(0.0);
+    assert!(viewer.scroll_x().abs() < 1.0);
 }

@@ -439,8 +439,7 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
     };
 
     let backdrop = mouse_area(space().width(Fill).height(Fill))
-        .on_press(Message::ContextMenuAction(Action::Close))
-        .on_right_press(Message::ContextMenuAction(Action::Close));
+        .on_press(Message::ContextMenuAction(Action::Close));
 
     let positioned = container(tactile::pop_in(Vector::new(0.0, -4.0), card))
         .width(Fill)

@@ -619,7 +619,9 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
         (Some(_), Tab::Pages) => pages_view(app, width),
     };
 
-    let group_width = (width - 24.0).clamp(1.0, TAB_GROUP_WIDTH);
+    const COLLAPSE_BTN_SIZE: f32 = 28.0;
+    const COLLAPSE_GAP: f32 = 6.0;
+    let group_width = (width - 24.0 - COLLAPSE_BTN_SIZE - COLLAPSE_GAP).clamp(72.0, TAB_GROUP_WIDTH);
     let tab_width = (group_width - TAB_INSET * 2.0) / 2.0;
     let tab_height = TAB_GROUP_HEIGHT - TAB_INSET * 2.0;
     let tab = |tab: Tab, label: &'static str| {
@@ -675,15 +677,33 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
     .width(group_width)
     .height(TAB_GROUP_HEIGHT);
 
+    let collapse_btn = crate::ui::tip(
+        palette,
+        crate::ui::tactile::press_bounce(
+            button(container(Icon::ChevronLeft.view(15.0, palette.muted)).center(COLLAPSE_BTN_SIZE))
+                .width(COLLAPSE_BTN_SIZE)
+                .height(COLLAPSE_BTN_SIZE)
+                .padding(0)
+                .on_press(Message::ToggleSidebar)
+                .style(move |_, status| theme::ghost_button(palette, status, false)),
+        ),
+        lang.pick("收起侧栏", "Collapse sidebar"),
+        tooltip::Position::Bottom,
+    );
+
+    let header_bar = row![tabs, collapse_btn]
+        .spacing(COLLAPSE_GAP)
+        .align_y(Center);
+
     let footer = footer_bar(app);
 
     if palette.chrome == theme::ChromeStyle::MacOs {
-        let header = container(tabs)
+        let header = container(header_bar)
             .width(Fill)
             .height(header_height(palette.chrome))
             .padding(Padding {
                 top: theme::MAC_CHROME_HEIGHT + 6.0,
-                right: 12.0,
+                right: 10.0,
                 bottom: 8.0,
                 left: 12.0,
             })
@@ -699,12 +719,12 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
         .into();
     }
 
-    let header = container(tabs)
+    let header = container(header_bar)
         .width(Fill)
         .height(header_height(palette.chrome))
         .padding(Padding {
             top: 14.0,
-            right: 12.0,
+            right: 10.0,
             bottom: 0.0,
             left: 12.0,
         })

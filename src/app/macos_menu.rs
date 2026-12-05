@@ -326,13 +326,13 @@ pub(crate) struct MenuLabels {
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn labels(language: Language) -> MenuLabels {
     MenuLabels {
-        app: "Folio Flow",
-        about: language.pick("关于 Folio Flow", "About Folio Flow"),
+        app: "FFPDF",
+        about: language.pick("关于 FFPDF", "About FFPDF"),
         settings: language.pick("设置…", "Settings…"),
-        hide: language.pick("隐藏 Folio Flow", "Hide Folio Flow"),
+        hide: language.pick("隐藏 FFPDF", "Hide FFPDF"),
         hide_others: language.pick("隐藏其他", "Hide Others"),
         show_all: language.pick("全部显示", "Show All"),
-        quit: language.pick("退出 Folio Flow", "Quit Folio Flow"),
+        quit: language.pick("退出 FFPDF", "Quit FFPDF"),
 
         file: language.pick("文件", "File"),
         open: language.pick("打开…", "Open…"),
@@ -1341,7 +1341,7 @@ mod platform {
         unsafe {
             let info: *mut AnyObject = msg_send![cls, processInfo];
             if !info.is_null() {
-                let name = ns_string("Folio Flow");
+                let name = ns_string("FFPDF");
                 if !name.is_null() {
                     let _: () = msg_send![info, setProcessName: name];
                 }
@@ -1462,8 +1462,8 @@ mod tests {
         let zh = labels(Language::Zh);
         let en = labels(Language::En);
 
-        assert_eq!(zh.app, "Folio Flow");
-        assert_eq!(en.app, "Folio Flow");
+        assert_eq!(zh.app, "FFPDF");
+        assert_eq!(en.app, "FFPDF");
         assert_eq!(zh.file, "文件");
         assert_eq!(en.file, "File");
         assert_eq!(zh.open_recent, "最近打开");
@@ -1474,10 +1474,10 @@ mod tests {
         assert_eq!(en.view, "View");
         assert_eq!(zh.window, "窗口");
         assert_eq!(en.window, "Window");
-        assert!(zh.about.contains("Folio Flow"));
-        assert!(en.about.contains("Folio Flow"));
-        assert!(zh.quit.contains("Folio Flow"));
-        assert!(en.quit.contains("Folio Flow"));
+        assert!(zh.about.contains("FFPDF"));
+        assert!(en.about.contains("FFPDF"));
+        assert!(zh.quit.contains("FFPDF"));
+        assert!(en.quit.contains("FFPDF"));
         assert_ne!(zh.settings, en.settings);
         assert_ne!(zh.close_document, en.close_document);
     }

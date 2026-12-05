@@ -249,8 +249,8 @@ impl App {
                     }
                     None => self.notify(
                         self.language.pick(
-                            "Folio Flow 仅支持打开网页和电子邮件链接。",
-                            "Folio Flow only supports opening web and email links.",
+                            "FFPDF 仅支持打开网页和电子邮件链接。",
+                            "FFPDF only supports opening web and email links.",
                         ),
                         Tone::Error,
                     ),

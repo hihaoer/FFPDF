@@ -363,6 +363,71 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                 }),
             );
         }
+    } else if !app.immersive
+        && !app.presenting()
+        && app.tab.view_mode == ViewMode::Reader
+        && app.tab.viewer.document().is_some()
+    {
+        let expand_ear = tip(
+            palette,
+            button(container(Icon::ChevronRight.view(14.0, palette.muted)).center(Fill))
+                .width(22)
+                .height(48)
+                .padding(0)
+                .on_press(Message::ToggleSidebar)
+                .style(move |_, status| {
+                    let hovered =
+                        matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    let bg = Color {
+                        a: if hovered {
+                            if palette.is_dark { 0.92 } else { 0.95 }
+                        } else if palette.is_dark {
+                            0.62
+                        } else {
+                            0.74
+                        },
+                        ..palette.surface
+                    };
+                    let border_color = Color {
+                        a: if hovered { 0.32 } else { 0.16 },
+                        ..palette.text
+                    };
+                    button::Style {
+                        background: Some(bg.into()),
+                        text_color: if hovered { palette.text } else { palette.muted },
+                        border: iced::Border {
+                            color: border_color,
+                            width: 1.0,
+                            radius: border::Radius {
+                                top_left: 0.0,
+                                top_right: 8.0,
+                                bottom_right: 8.0,
+                                bottom_left: 0.0,
+                            },
+                        },
+                        shadow: iced::Shadow {
+                            color: Color::from_rgba(
+                                0.0,
+                                0.0,
+                                0.0,
+                                if hovered { 0.16 } else { 0.08 },
+                            ),
+                            offset: Vector::new(2.0, 2.0),
+                            blur_radius: 8.0,
+                        },
+                        snap: false,
+                    }
+                }),
+            app.language.pick("展开侧栏", "Expand sidebar"),
+            tooltip::Position::Right,
+        );
+        below_chrome = below_chrome.push(
+            container(expand_ear)
+                .width(Fill)
+                .height(Fill)
+                .align_x(iced::Left)
+                .align_y(Center),
+        );
     }
 
     let chrome_slot: Element<'a, Message> = if !app.immersive {

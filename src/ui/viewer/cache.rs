@@ -872,4 +872,42 @@ impl Viewer {
             height: length,
         })
     }
+
+    /// The bottom horizontal scrollbar thumb in viewport space, shown whenever
+    /// rendered page content exceeds the viewport width.
+    pub(super) fn horizontal_scrollbar(&self) -> Option<Rectangle> {
+        if self.presenting || self.doc.is_none() {
+            return None;
+        }
+        let view = self.viewport.width as f64;
+        let actual_content = self.widest as f64 * self.ppp()
+            + if self.double_page && self.page_count() > 1 {
+                super::GAP as f64
+            } else {
+                0.0
+            }
+            + 2.0 * super::MARGIN as f64;
+        let max_x = self.max_scroll().0;
+        if actual_content <= view + 1.0 || max_x <= 1.0 || view <= 0.0 {
+            return None;
+        }
+        let right_reserve = if self.scrollbar().is_some() {
+            SCROLLBAR_WIDTH + 2.0 * SCROLLBAR_INSET
+        } else {
+            SCROLLBAR_INSET
+        };
+        let track = (self.viewport.width - SCROLLBAR_INSET - right_reserve).max(1.0);
+        let content = self.content_width();
+        let length = ((view / content) as f32 * track)
+            .max(SCROLLBAR_MIN)
+            .min(track);
+        let progress = (self.scroll_x / max_x).clamp(0.0, 1.0) as f32;
+
+        Some(Rectangle {
+            x: SCROLLBAR_INSET + (track - length) * progress,
+            y: self.viewport.height - SCROLLBAR_WIDTH - SCROLLBAR_INSET,
+            width: length,
+            height: SCROLLBAR_WIDTH,
+        })
+    }
 }

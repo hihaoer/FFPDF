@@ -615,28 +615,29 @@ fn draw_single_annotation(
         Shape::Highlight { quads, kind } => {
             let paint = paint_for(stroke_color);
             for (a, b) in quads {
-                let (rect, radius) = paths::highlight_quad_screen(*a, *b, tf, unit_px);
-                if rect.width < 0.5 || rect.height < 0.5 {
+                let raw = paths::text_markup_rect_screen(*a, *b, tf);
+                if raw.width < 0.5 || raw.height < 0.5 {
                     continue;
                 }
                 match kind {
                     TextMarkupKind::Highlight => {
+                        let (rect, radius) = paths::highlight_quad_screen(*a, *b, tf, unit_px);
                         if let Some(path) = rounded_rect_skia_path(rect, radius) {
                             pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
                         }
                     }
                     TextMarkupKind::Underline | TextMarkupKind::Strikeout => {
                         let y = if *kind == TextMarkupKind::Underline {
-                            rect.y + rect.height - unit_px * 0.8
+                            paths::text_underline_y(raw, unit_px, false)
                         } else {
-                            rect.y + rect.height * 0.52
+                            raw.y + raw.height * 0.52
                         };
                         let mut pb = PathBuilder::new();
-                        pb.move_to(rect.x, y);
-                        pb.line_to(rect.x + rect.width, y);
+                        pb.move_to(raw.x, y);
+                        pb.line_to(raw.x + raw.width, y);
                         if let Some(path) = pb.finish() {
                             let skia_stroke = Stroke {
-                                width: (1.5 * unit_px).max(1.0),
+                                width: (1.35 * unit_px).max(1.0),
                                 line_cap: LineCap::Round,
                                 ..Stroke::default()
                             };
@@ -644,18 +645,18 @@ fn draw_single_annotation(
                         }
                     }
                     TextMarkupKind::Squiggly => {
-                        let y = rect.y + rect.height - unit_px * 0.6;
+                        let y = paths::text_underline_y(raw, unit_px, true);
                         if let Some(path) = paths::skia_path(|sink| {
                             paths::emit_squiggly_line(
                                 sink,
-                                rect.x,
-                                rect.x + rect.width,
+                                raw.x,
+                                raw.x + raw.width,
                                 y,
                                 unit_px,
                             );
                         }) {
                             let skia_stroke = Stroke {
-                                width: (1.35 * unit_px).max(1.0),
+                                width: (1.25 * unit_px).max(1.0),
                                 line_cap: LineCap::Round,
                                 line_join: LineJoin::Round,
                                 ..Stroke::default()

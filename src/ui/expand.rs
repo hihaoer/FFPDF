@@ -395,7 +395,7 @@ pub fn action_bar(app: &App) -> Option<Element<'_, Message>> {
 
     let capsule = container(column![top_row, bottom_row].spacing(6).align_x(Center))
         .padding([8, 12])
-        .style(move |_| theme::capsule(palette));
+        .style(move |_| theme::solid_capsule(palette));
 
     Some(
         container(crate::ui::tactile::pop_in(

@@ -1334,6 +1334,8 @@ pub(crate) enum CustomCursor {
     RotateBottomLeft = 14,
     /// Dashed vertical rectangle cursor for freehand translucent highlight brush over non-text areas.
     HighlightBrush = 15,
+    /// Open palm hand cursor for the Hand pan tool (idle hover).
+    Grab = 16,
 }
 
 impl CustomCursor {
@@ -1355,6 +1357,7 @@ impl CustomCursor {
             13 => Self::RotateBottomRight,
             14 => Self::RotateBottomLeft,
             15 => Self::HighlightBrush,
+            16 => Self::Grab,
             _ => Self::None,
         }
     }
@@ -1378,6 +1381,7 @@ impl CustomCursor {
     fn spec(self) -> Option<(&'static [u8], (f32, f32))> {
         match self {
             Self::None => None,
+            Self::Grab => Some((GRAB_CURSOR_SVG, (16.0, 15.0))),
             Self::Grabbing => Some((GRABBING_CURSOR_SVG, (16.0, 16.0))),
             Self::OpenCrosshair => Some((OPEN_CROSSHAIR_SVG, (16.0, 16.0))),
             Self::PencilNew => Some((PENCIL_NEW_SVG, (4.5, 27.5))),
@@ -1424,18 +1428,27 @@ static CANVAS_BRUSHES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<u32, isize>>,
 > = std::sync::LazyLock::new(Default::default);
 
-/// Closed-fist grabbing hand cursor for Windows middle-button panning.
-/// Win32's built-in cursor table lacks a grabbing hand (winit maps Grabbing
-/// to IDC_SIZEALL), so we rasterise a crisp DPI-aware cursor matching the
-/// system cursor metric.
+/// Open-palm hand cursor for the Hand tool when hovering over pages.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+const GRAB_CURSOR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <path d="M10.4 16.6 V8.6 C10.4 7.4 11.3 6.5 12.4 6.5 C13.4 6.5 14.2 7.3 14.2 8.4 V13.2 V6.2 C14.2 5.0 15.1 4.1 16.2 4.1 C17.3 4.1 18.1 5.0 18.1 6.2 V13.2 V7.0 C18.1 5.9 19.0 5.0 20.0 5.0 C21.0 5.0 21.8 5.9 21.8 7.0 V13.8 V9.8 C21.8 8.8 22.6 8.0 23.6 8.0 C24.6 8.0 25.4 8.8 25.4 9.9 V18.6 C25.4 23.2 22.2 26.6 17.4 26.6 C13.5 26.6 10.6 24.7 8.7 21.5 L6.2 17.5 C5.5 16.4 5.9 14.9 7.0 14.2 C8.0 13.6 9.3 14.0 10.0 15.1 L10.4 16.6 Z"
+        fill="#000000" fill-opacity="0.20" transform="translate(0, 1.1)"/>
+  <path d="M10.4 16.6 V8.6 C10.4 7.4 11.3 6.5 12.4 6.5 C13.4 6.5 14.2 7.3 14.2 8.4 V13.2 V6.2 C14.2 5.0 15.1 4.1 16.2 4.1 C17.3 4.1 18.1 5.0 18.1 6.2 V13.2 V7.0 C18.1 5.9 19.0 5.0 20.0 5.0 C21.0 5.0 21.8 5.9 21.8 7.0 V13.8 V9.8 C21.8 8.8 22.6 8.0 23.6 8.0 C24.6 8.0 25.4 8.8 25.4 9.9 V18.6 C25.4 23.2 22.2 26.6 17.4 26.6 C13.5 26.6 10.6 24.7 8.7 21.5 L6.2 17.5 C5.5 16.4 5.9 14.9 7.0 14.2 C8.0 13.6 9.3 14.0 10.0 15.1 L10.4 16.6 Z"
+        fill="#FFFFFF" stroke="#111111" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M14.2 12.6 V15.2 M18.1 12.6 V15.4 M21.8 13.2 V15.8"
+        fill="none" stroke="#111111" stroke-width="1.35" stroke-linecap="round"/>
+</svg>"##;
+
+/// Curled-finger grabbing hand cursor for Hand-tool dragging and middle-button panning,
+/// showing bent fingertips like turning/dragging a paper page.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 const GRABBING_CURSOR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <path d="M10.0 14.8 V11.4 C10.0 9.9 11.0 9.0 12.0 9.0 C12.8 9.0 13.3 9.4 13.6 9.9 C13.9 8.9 14.7 8.3 15.5 8.3 C16.4 8.3 17.0 8.9 17.2 9.6 C17.6 8.9 18.2 8.6 19.0 8.6 C19.9 8.6 20.5 9.2 20.7 10.2 C21.1 9.8 21.6 9.6 22.1 9.6 C23.2 9.6 24.0 10.5 24.0 11.8 V18.2 C24.0 22.3 21.1 25.0 16.8 25.0 C13.2 25.0 10.6 23.2 8.9 20.4 L6.9 17.1 C6.2 15.9 6.6 14.4 7.7 13.8 C8.6 13.3 9.5 13.8 10.0 14.8 Z"
+  <path d="M10.2 16.0 V12.1 C10.2 10.5 11.2 9.4 12.4 9.4 C13.3 9.4 13.9 9.9 14.2 10.6 C14.5 9.4 15.4 8.7 16.4 8.7 C17.4 8.7 18.1 9.4 18.4 10.2 C18.8 9.4 19.6 9.0 20.5 9.0 C21.5 9.0 22.2 9.7 22.4 10.8 C22.8 10.3 23.3 10.0 23.9 10.0 C25.0 10.0 25.8 11.0 25.8 12.4 V18.8 C25.8 23.0 22.6 26.0 17.9 26.0 C14.0 26.0 11.1 24.2 9.3 21.3 L7.0 17.8 C6.3 16.6 6.7 15.0 7.9 14.4 C8.8 13.9 9.7 14.6 10.2 16.0 Z"
         fill="#000000" fill-opacity="0.22" transform="translate(0, 1.2)"/>
-  <path d="M10.0 14.8 V11.4 C10.0 9.9 11.0 9.0 12.0 9.0 C12.8 9.0 13.3 9.4 13.6 9.9 C13.9 8.9 14.7 8.3 15.5 8.3 C16.4 8.3 17.0 8.9 17.2 9.6 C17.6 8.9 18.2 8.6 19.0 8.6 C19.9 8.6 20.5 9.2 20.7 10.2 C21.1 9.8 21.6 9.6 22.1 9.6 C23.2 9.6 24.0 10.5 24.0 11.8 V18.2 C24.0 22.3 21.1 25.0 16.8 25.0 C13.2 25.0 10.6 23.2 8.9 20.4 L6.9 17.1 C6.2 15.9 6.6 14.4 7.7 13.8 C8.6 13.3 9.5 13.8 10.0 14.8 Z"
+  <path d="M10.2 16.0 V12.1 C10.2 10.5 11.2 9.4 12.4 9.4 C13.3 9.4 13.9 9.9 14.2 10.6 C14.5 9.4 15.4 8.7 16.4 8.7 C17.4 8.7 18.1 9.4 18.4 10.2 C18.8 9.4 19.6 9.0 20.5 9.0 C21.5 9.0 22.2 9.7 22.4 10.8 C22.8 10.3 23.3 10.0 23.9 10.0 C25.0 10.0 25.8 11.0 25.8 12.4 V18.8 C25.8 23.0 22.6 26.0 17.9 26.0 C14.0 26.0 11.1 24.2 9.3 21.3 L7.0 17.8 C6.3 16.6 6.7 15.0 7.9 14.4 C8.8 13.9 9.7 14.6 10.2 16.0 Z"
         fill="#FFFFFF" stroke="#111111" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M10.0 14.8 V16.8 M13.6 9.9 V14.9 M17.2 9.6 V14.9 M20.7 10.2 V15.1"
-        fill="none" stroke="#111111" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M10.4 15.8 C10.8 16.8 11.4 17.3 12.1 17.5 M14.1 10.8 C13.9 13.2 14.2 15.0 14.8 16.0 M18.3 10.4 C18.1 12.9 18.4 14.8 18.9 15.9 M22.3 11.0 C22.1 13.3 22.3 14.9 22.8 16.0"
+        fill="none" stroke="#111111" stroke-width="1.45" stroke-linecap="round"/>
 </svg>"##;
 
 /// VectorCraft `Crosshair`: four arms around an open center gap, no center dot.
@@ -2402,6 +2415,7 @@ mod tests {
     #[test]
     fn custom_cursor_svgs_rasterize_with_white_halo_and_dark_core() {
         let cursors = [
+            CustomCursor::Grab,
             CustomCursor::Grabbing,
             CustomCursor::OpenCrosshair,
             CustomCursor::PencilNew,

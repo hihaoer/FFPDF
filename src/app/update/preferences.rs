@@ -218,8 +218,8 @@ impl App {
         match result {
             Ok(()) => self.notify(
                 self.language.pick(
-                    "请在 Windows 设置中选择 Folio Flow 作为 PDF 默认应用",
-                    "Choose Folio Flow as your default PDF app in Windows Settings",
+                    "请在 Windows 设置中选择 FFPDF 作为 PDF 默认应用",
+                    "Choose FFPDF as your default PDF app in Windows Settings",
                 ),
                 Tone::Info,
             ),

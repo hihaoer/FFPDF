@@ -886,19 +886,20 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
         }
         Shape::Highlight { quads, kind } => {
             for (a, b) in quads {
-                let (rect, radius) = paths::highlight_quad_screen(*a, *b, tf, unit_px);
-                if rect.width < 0.5 || rect.height < 0.5 {
+                let raw = paths::text_markup_rect_screen(*a, *b, tf);
+                if raw.width < 0.5 || raw.height < 0.5 {
                     continue;
                 }
                 match kind {
                     TextMarkupKind::Highlight => {
+                        let (rect, radius) = paths::highlight_quad_screen(*a, *b, tf, unit_px);
                         frame.fill(&rounded_rect_path(rect, radius), stroke_color);
                     }
                     TextMarkupKind::Underline => {
-                        let y = rect.y + rect.height - unit_px * 0.8;
-                        let line_w = (1.5 * unit_px).max(1.0);
+                        let y = paths::text_underline_y(raw, unit_px, false);
+                        let line_w = (1.35 * unit_px).max(1.0);
                         frame.stroke(
-                            &Path::line(Point::new(rect.x, y), Point::new(rect.x + rect.width, y)),
+                            &Path::line(Point::new(raw.x, y), Point::new(raw.x + raw.width, y)),
                             Stroke::default()
                                 .with_width(line_w)
                                 .with_color(stroke_color)
@@ -906,13 +907,13 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
                         );
                     }
                     TextMarkupKind::Squiggly => {
-                        let y = rect.y + rect.height - unit_px * 0.6;
-                        let line_w = (1.35 * unit_px).max(1.0);
+                        let y = paths::text_underline_y(raw, unit_px, true);
+                        let line_w = (1.25 * unit_px).max(1.0);
                         let path = paths::canvas_path(|sink| {
                             paths::emit_squiggly_line(
                                 sink,
-                                rect.x,
-                                rect.x + rect.width,
+                                raw.x,
+                                raw.x + raw.width,
                                 y,
                                 unit_px,
                             );
@@ -927,10 +928,10 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
                         );
                     }
                     TextMarkupKind::Strikeout => {
-                        let y = rect.y + rect.height * 0.52;
-                        let line_w = (1.5 * unit_px).max(1.0);
+                        let y = raw.y + raw.height * 0.52;
+                        let line_w = (1.35 * unit_px).max(1.0);
                         frame.stroke(
-                            &Path::line(Point::new(rect.x, y), Point::new(rect.x + rect.width, y)),
+                            &Path::line(Point::new(raw.x, y), Point::new(raw.x + raw.width, y)),
                             Stroke::default()
                                 .with_width(line_w)
                                 .with_color(stroke_color)

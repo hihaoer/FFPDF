@@ -22,11 +22,11 @@ use std::sync::mpsc;
 use engine::{Engine, Event};
 use i18n::Language;
 
-const USAGE_ZH: &str = r#"Folio Flow — 快速 PDF 阅读与页面编辑工具
+const USAGE_ZH: &str = r#"FFPDF — 快速 PDF 阅读器与编辑器（基于 Folio Flow 构建）
 
 用法：
-  "Folio Flow.exe" [文件]                              打开阅读器
-  "Folio Flow.exe" --export-markdown <输入.pdf> <输出.md> 无窗口导出 Markdown
+  ffpdf.exe [文件]                              打开阅读器
+  ffpdf.exe --export-markdown <输入.pdf> <输出.md> 无窗口导出 Markdown
 
 选项：
   --light                使用亮色模式启动
@@ -37,11 +37,11 @@ const USAGE_ZH: &str = r#"Folio Flow — 快速 PDF 阅读与页面编辑工具
   -h, --help             显示帮助
 "#;
 
-const USAGE_EN: &str = r#"Folio Flow — Fast PDF reader and page editor
+const USAGE_EN: &str = r#"FFPDF — Fast PDF reader and editor (built on Folio Flow)
 
 Usage:
-  "Folio Flow.exe" [file]                                Open the reader
-  "Folio Flow.exe" --export-markdown <in.pdf> <out.md>   Export Markdown headlessly
+  ffpdf.exe [file]                                Open the reader
+  ffpdf.exe --export-markdown <in.pdf> <out.md>   Export Markdown headlessly
 
 Options:
   --light                Start in light mode
@@ -53,9 +53,9 @@ Options:
 "#;
 
 #[cfg(windows)]
-const BIN_NAME: &str = "Folio Flow.exe";
+const BIN_NAME: &str = "ffpdf.exe";
 #[cfg(not(windows))]
-const BIN_NAME: &str = "Folio Flow";
+const BIN_NAME: &str = "ffpdf";
 
 fn usage() -> String {
     match preferences::load_language() {

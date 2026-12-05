@@ -106,8 +106,25 @@ impl App {
                     | Message::Tick(_)
                     | Message::Frame(_)
                     | Message::ToolbarHover { .. }
+                    | Message::TabHover { .. }
+                    | Message::TabOverflowHover(_)
+                    | Message::SidebarPagesFrame { .. }
+                    | Message::OrganizerFrame { .. }
+                    | Message::SidebarScrolled(_)
+                    | Message::WindowFocus(_)
+                    | Message::WindowSize(_)
+                    | Message::WindowMaximized { .. }
+                    | Message::ScaleFactor(_)
+                    | Message::Key(keyboard::Event::ModifiersChanged(_))
                     | Message::ContextMenuAction(_)
-                    | Message::Viewer(Interaction::ContextMenu { .. })
+                    | Message::SidebarPageContextMenu { .. }
+                    | Message::SidebarGapClicked { .. }
+                    | Message::Viewer(
+                        Interaction::ContextMenu { .. }
+                            | Interaction::Hovered { .. }
+                            | Interaction::Released
+                            | Interaction::Resized(_)
+                    )
                     | Message::Escape
             )
         {
@@ -140,6 +157,7 @@ impl App {
                     | Interaction::Pressed { .. }
                     | Interaction::Dragged { .. }
                     | Interaction::ScrolledTo { .. }
+                    | Interaction::ScrolledXTo { .. }
             ) | Message::TrackpadGesture(native_window::TrackpadGesture::Magnify { .. })
                 | Message::OrganizerScrolled(_)
                 | Message::OrganizerTrackpadWheel(_)
@@ -648,6 +666,7 @@ impl App {
                 self.handle_tab_overflow_toggle();
                 Task::none()
             }
+            Message::TabOverflowPress(index) => self.tab_overflow_press(index),
             Message::TabOverflowSelect(index) => self.select_tab_from_overflow(index),
             Message::ToggleRemember => {
                 self.handle_toggle_remember();

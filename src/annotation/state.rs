@@ -428,7 +428,7 @@ impl AnnotationState {
         }
         draft.snapping_to_start = false;
         let next_vis = if shift
-            && draft.tool == ToolId::Polygon
+            && matches!(draft.tool, ToolId::Polygon | ToolId::Curve)
             && let Some(&last) = draft.points.last()
         {
             let prev = paper.norm_to_vis(last);

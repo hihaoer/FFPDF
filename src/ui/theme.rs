@@ -570,9 +570,9 @@ impl Palette {
     pub fn iced(&self, language: crate::i18n::Language) -> iced::Theme {
         iced::Theme::custom(
             if self.is_dark {
-                language.pick("Folio Flow 暗色", "Folio Flow Dark")
+                language.pick("FFPDF 暗色", "FFPDF Dark")
             } else {
-                language.pick("Folio Flow 亮色", "Folio Flow Light")
+                language.pick("FFPDF 亮色", "FFPDF Light")
             }
             .to_string(),
             iced::theme::Palette {
@@ -672,6 +672,39 @@ fn floating_surface(palette: Palette, radius: f32) -> container::Style {
 
 pub fn capsule(palette: Palette) -> container::Style {
     floating_surface(palette, palette.radii().capsule)
+}
+
+/// High-contrast solid-tinted floating action capsule (e.g. bottom page-expand
+/// panel) that remains crisp and readable when overlaid on bright white PDF pages.
+pub fn solid_capsule(palette: Palette) -> container::Style {
+    let background = if palette.is_dark {
+        rgba(0x28292d, 0.96)
+    } else {
+        rgba(0xf2f4f7, 0.97)
+    };
+    let border_color = if palette.is_dark {
+        rgba(0xffffff, 0.16)
+    } else {
+        rgba(0x1f2329, 0.16)
+    };
+    container::Style {
+        background: Some(background.into()),
+        text_color: Some(palette.text),
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: border::radius(palette.radii().capsule),
+        },
+        shadow: Shadow {
+            color: Color {
+                a: if palette.is_dark { 0.42 } else { 0.18 },
+                ..palette.shadow
+            },
+            offset: Vector::new(0.0, 6.0),
+            blur_radius: 18.0,
+        },
+        snap: false,
+    }
 }
 
 /// Outer radius of the floating document tab bar: full capsule on macOS,

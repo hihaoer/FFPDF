@@ -246,10 +246,11 @@ impl App {
                         self.tab.viewer.clear_selection();
                     } else if let Some(hit) = self.annotation_page_hit(at) {
                         let double_click = granularity == crate::engine::Granularity::Word;
-                        let outcome = self.tab.annotation.pointer_down_with_select(
+                        let outcome = self.tab.annotation.pointer_down_with_mods(
                             hit,
                             double_click,
                             temp_select,
+                            self.modifiers.shift(),
                         );
                         if outcome.recorded_edit {
                             self.record_annotation_undo();
@@ -356,11 +357,17 @@ impl App {
                 }
             }
             Interaction::ScrolledTo { fraction } => self.tab.viewer.scroll_to_fraction(fraction),
+            Interaction::ScrolledXTo { fraction } => self.tab.viewer.scroll_x_to_fraction(fraction),
             Interaction::ContextMenu { at, window_at } => {
                 self.close_more_menu();
                 if self.presenting() || self.document().is_none() {
                     self.context_menu = None;
                     return Task::none();
+                }
+                if self.tab.annotation.is_text_editing()
+                    && self.tab.annotation.commit_text_edit()
+                {
+                    self.record_annotation_undo();
                 }
                 if self.tab.annotation.is_multipoint_drawing() {
                     if self.tab.annotation.finish_multipoint(false) {

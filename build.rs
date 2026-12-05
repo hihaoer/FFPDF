@@ -121,9 +121,9 @@ fn embed_macos_info_plist(pkg_version: &str, display_version: &str) {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Folio Flow</string>
-  <key>CFBundleDisplayName</key><string>Folio Flow</string>
-  <key>CFBundleIdentifier</key><string>com.kelsoz.folio-flow</string>
+  <key>CFBundleName</key><string>FFPDF</string>
+  <key>CFBundleDisplayName</key><string>FFPDF</string>
+  <key>CFBundleIdentifier</key><string>com.ffpdf.reader</string>
   <key>CFBundleShortVersionString</key><string>{pkg_version}</string>
   <key>CFBundleVersion</key><string>{display_version}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -141,9 +141,9 @@ fn embed_macos_info_plist(pkg_version: &str, display_version: &str) {
 "#
     );
     std::fs::write(&plist_path, plist).expect("write Info.plist");
-    println!("cargo:rustc-link-arg-bin=folio=-Wl,-sectcreate,__TEXT,__info_plist");
+    println!("cargo:rustc-link-arg-bin=ffpdf=-Wl,-sectcreate,__TEXT,__info_plist");
     println!(
-        "cargo:rustc-link-arg-bin=folio=-Wl,{}",
+        "cargo:rustc-link-arg-bin=ffpdf=-Wl,{}",
         plist_path.display()
     );
 }
@@ -332,12 +332,12 @@ fn build_version_info(pkg_version: &str, display_version: &str, build_number: u1
     push_version_block(&mut out, "VS_VERSION_INFO", 0, 52, &fixed, |root| {
         push_version_block(root, "StringFileInfo", 1, 0, &[], |sfi| {
             push_version_block(sfi, "040904b0", 1, 0, &[], |table| {
-                push_version_string(table, "FileDescription", "Folio Flow");
+                push_version_string(table, "FileDescription", "FFPDF");
                 push_version_string(table, "FileVersion", display_version);
-                push_version_string(table, "InternalName", "Folio Flow");
+                push_version_string(table, "InternalName", "FFPDF");
                 push_version_string(table, "LegalCopyright", "MIT License");
-                push_version_string(table, "OriginalFilename", "Folio Flow.exe");
-                push_version_string(table, "ProductName", "Folio Flow");
+                push_version_string(table, "OriginalFilename", "ffpdf.exe");
+                push_version_string(table, "ProductName", "FFPDF");
                 push_version_string(table, "ProductVersion", display_version);
             });
         });

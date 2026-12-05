@@ -62,6 +62,9 @@ pub enum Interaction {
     ScrolledTo {
         fraction: f32,
     },
+    ScrolledXTo {
+        fraction: f32,
+    },
     ContextMenu {
         at: Point,
         window_at: Point,
@@ -123,8 +126,12 @@ enum Drag {
         /// of it.
         click: Option<Point>,
     },
-    /// Dragging the scrollbar thumb, grabbed this far below its top.
+    /// Dragging the vertical scrollbar thumb, grabbed this far below its top.
     Scrollbar {
+        grab: f32,
+    },
+    /// Dragging the bottom horizontal scrollbar thumb, grabbed this far from its left.
+    HScrollbar {
         grab: f32,
     },
     Pan {
@@ -153,6 +160,21 @@ impl<Message> View<'_, Message> {
             0.0
         } else {
             (y - grab - SCROLLBAR_INSET) / track
+        }
+    }
+
+    fn scroll_x_fraction(&self, thumb: Rectangle, x: f32, grab: f32) -> f32 {
+        let right_reserve = if self.viewer.scrollbar().is_some() {
+            SCROLLBAR_WIDTH + 2.0 * SCROLLBAR_INSET
+        } else {
+            SCROLLBAR_INSET
+        };
+        let track = self.viewer.viewport.width - SCROLLBAR_INSET - right_reserve - thumb.width;
+
+        if track <= 0.0 {
+            0.0
+        } else {
+            (x - grab - SCROLLBAR_INSET) / track
         }
     }
 }
@@ -364,9 +386,12 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 let thumb = self.viewer.scrollbar();
                 let in_gutter =
                     position.x >= bounds.width - SCROLLBAR_WIDTH - 2.0 * SCROLLBAR_INSET;
+                let hthumb = self.viewer.horizontal_scrollbar();
+                let in_h_gutter =
+                    position.y >= bounds.height - SCROLLBAR_WIDTH - 2.0 * SCROLLBAR_INSET;
 
-                match thumb {
-                    Some(thumb) if in_gutter => {
+                match (thumb, hthumb) {
+                    (Some(thumb), _) if in_gutter => {
                         let grab = if position.y >= thumb.y && position.y <= thumb.y + thumb.height
                         {
                             position.y - thumb.y
@@ -380,6 +405,20 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                         };
 
                         state.drag = Drag::Scrollbar { grab };
+                    }
+                    (_, Some(hthumb)) if in_h_gutter => {
+                        let grab = if position.x >= hthumb.x && position.x <= hthumb.x + hthumb.width
+                        {
+                            position.x - hthumb.x
+                        } else {
+                            let grab = hthumb.width / 2.0;
+                            publish(Interaction::ScrolledXTo {
+                                fraction: self.scroll_x_fraction(hthumb, position.x, grab),
+                            });
+                            grab
+                        };
+
+                        state.drag = Drag::HScrollbar { grab };
                     }
                     _ if self.hand_mode() => {
                         if self.viewer.page_count() > 0
@@ -444,6 +483,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                         });
                     }
                 }
+                Drag::HScrollbar { grab } => {
+                    if let Some(hthumb) = self.viewer.horizontal_scrollbar() {
+                        publish(Interaction::ScrolledXTo {
+                            fraction: self.scroll_x_fraction(hthumb, local(*position).x, *grab),
+                        });
+                    }
+                }
                 Drag::None => {
                     if !self.viewer.presenting
                         && self
@@ -472,7 +518,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-                if matches!(state.drag, Drag::Select { .. } | Drag::Scrollbar { .. }) =>
+                if matches!(
+                    state.drag,
+                    Drag::Select { .. } | Drag::Scrollbar { .. } | Drag::HScrollbar { .. }
+                ) =>
             {
                 let drag = std::mem::take(&mut state.drag);
 
@@ -501,7 +550,12 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
         let bounds = layout.bounds();
 
         match state.drag {
-            Drag::Pan { .. } => return mouse::Interaction::Grabbing,
+            Drag::Pan { .. } => {
+                crate::app::native_window::request_tool_cursor(
+                    crate::app::native_window::CustomCursor::Grabbing,
+                );
+                return mouse::Interaction::Grabbing;
+            }
             Drag::Select { click: None } => {
                 if let Some(overlay) = self.annotations
                     && !self.viewer.presenting
@@ -514,7 +568,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 }
                 return mouse::Interaction::Text;
             }
-            Drag::Scrollbar { .. } => return mouse::Interaction::Idle,
+            Drag::Scrollbar { .. } | Drag::HScrollbar { .. } => return mouse::Interaction::Idle,
             // A press that may yet be a click shows what is under it.
             Drag::Select { click: Some(_) } | Drag::None => {}
         }
@@ -525,14 +579,16 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
 
         let in_gutter = self.viewer.scrollbar().is_some()
             && position.x >= bounds.width - SCROLLBAR_WIDTH - 2.0 * SCROLLBAR_INSET;
+        let in_h_gutter = self.viewer.horizontal_scrollbar().is_some()
+            && position.y >= bounds.height - SCROLLBAR_WIDTH - 2.0 * SCROLLBAR_INSET;
 
-        if in_gutter {
+        if in_gutter || in_h_gutter {
             return mouse::Interaction::Idle;
         }
 
         if self.hand_mode() {
             crate::app::native_window::request_tool_cursor(
-                crate::app::native_window::CustomCursor::None,
+                crate::app::native_window::CustomCursor::Grab,
             );
             return mouse::Interaction::Grab;
         }
@@ -986,6 +1042,25 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 renderer.fill_quad(
                     Quad {
                         bounds: thumb + origin,
+                        border: border::rounded(SCROLLBAR_WIDTH / 2.0),
+                        ..Quad::default()
+                    },
+                    Color {
+                        a: self.palette.scrollbar.a * if engaged { 1.7 } else { 1.0 },
+                        ..self.palette.scrollbar
+                    },
+                );
+            }
+
+            if let Some(hthumb) = viewer.horizontal_scrollbar() {
+                let engaged = matches!(state.drag, Drag::HScrollbar { .. })
+                    || cursor.position_in(bounds).is_some_and(|position| {
+                        position.y >= bounds.height - SCROLLBAR_WIDTH - 2.0 * SCROLLBAR_INSET
+                    });
+
+                renderer.fill_quad(
+                    Quad {
+                        bounds: hthumb + origin,
                         border: border::rounded(SCROLLBAR_WIDTH / 2.0),
                         ..Quad::default()
                     },

@@ -450,11 +450,11 @@ impl App {
     pub fn title(&self) -> String {
         match self.tab.viewer.document() {
             Some(doc) if !doc.title.is_empty() => format!(
-                "{}{} — Folio Flow",
+                "{}{} — FFPDF",
                 if self.is_dirty() { "● " } else { "" },
                 doc.title
             ),
-            _ => "Folio Flow".into(),
+            _ => "FFPDF".into(),
         }
     }
 
@@ -1318,7 +1318,7 @@ pub fn run(options: Options) -> iced::Result {
         .theme(App::theme)
         .subscription(App::subscription)
         .settings(iced::Settings {
-            id: Some("Folio Flow".into()),
+            id: Some("FFPDF".into()),
             default_text_size: ui::theme::TEXT.into(),
             default_font: ui::font(),
             ..iced::Settings::default()

@@ -389,6 +389,8 @@ pub enum Message {
     SetTabBarMode(TabBarMode),
     TabOverflowHover(bool),
     TabOverflowToggle,
+    TabOverflowPress(usize),
+    #[cfg_attr(not(test), allow(dead_code))]
     TabOverflowSelect(usize),
     ToggleRemember,
     ToggleOpenInTabs,

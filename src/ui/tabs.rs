@@ -815,14 +815,14 @@ fn overflow_trigger_button<'a>(
     let label = format!("+{overflow_count}");
     let content = iced::widget::row![
         text(label).size(11).color(if active {
-            palette.accent
+            palette.on_accent
         } else {
             palette.muted
         }),
         Icon::ChevronDown.view(
             12.0,
             if active {
-                palette.accent
+                palette.on_accent
             } else {
                 palette.muted
             }
@@ -892,31 +892,61 @@ pub fn overflow_dropdown_view<'a>(
     for (index, entry) in overflow_items {
         let label = entry.full_label();
         let active = index == app.active_tab;
+        let hovered = app.hovered_tab == Some(index);
         let text_color = Color {
             a: progress,
-            ..if active { palette.accent } else { palette.text }
+            ..if active {
+                palette.on_accent
+            } else {
+                palette.text
+            }
         };
         let muted_color = Color {
             a: progress,
             ..palette.muted
         };
 
-        let select_btn = button(
-            container(
-                text(label)
-                    .size(theme::TEXT_SMALL)
-                    .color(text_color)
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Fill)
-            .clip(true)
-            .align_y(Center),
+        let row_bg = if active {
+            Some(Color {
+                a: progress,
+                ..palette.accent
+            })
+        } else if hovered {
+            Some(Color {
+                a: progress,
+                ..palette.hover
+            })
+        } else {
+            None
+        };
+        let select_surface = container(
+            text(label)
+                .size(theme::TEXT_SMALL)
+                .color(text_color)
+                .wrapping(text::Wrapping::None),
         )
         .width(Fill)
         .height(ROW_HEIGHT - 2.0)
         .padding([0, 8])
-        .on_press(Message::TabOverflowSelect(index))
-        .style(move |_, status| theme::ghost_button(palette, status, active));
+        .clip(true)
+        .align_y(Center)
+        .style(move |_| container::Style {
+            background: row_bg.map(Into::into),
+            border: border::rounded(palette.radii().control),
+            ..container::Style::default()
+        });
+
+        let select_btn = mouse_area(select_surface)
+            .on_press(Message::TabOverflowPress(index))
+            .on_enter(Message::TabHover {
+                index,
+                hovered: true,
+            })
+            .on_exit(Message::TabHover {
+                index,
+                hovered: false,
+            })
+            .interaction(iced::mouse::Interaction::Pointer);
 
         let close_btn = button(container(Icon::Close.view(11.0, muted_color)).center(22))
             .width(22)
@@ -986,6 +1016,99 @@ fn detach_ghost_layer<'a>(
     window_width: f32,
 ) -> Option<Element<'a, Message>> {
     let drag = app.tab_drag?;
+    if drag.from_overflow {
+        if !drag.moved {
+            return None;
+        }
+        let cursor = drag.current?;
+        let entry = entries.get(drag.index)?;
+        let palette = app.palette;
+        let ghost_w = 220.0_f32.min((window_width - 32.0).max(120.0));
+        let ghost_h = 34.0_f32;
+        let ghost_x =
+            (cursor.x - ghost_w * 0.5).clamp(8.0, (window_width - ghost_w - 8.0).max(8.0));
+        let ghost_y = (cursor.y - ghost_h * 0.5).max(8.0);
+
+        let pill = container(
+            text(entry.full_label())
+                .size(TAB_FONT_SIZE)
+                .font(crate::ui::strong())
+                .color(palette.text)
+                .wrapping(text::Wrapping::None),
+        )
+        .width(ghost_w)
+        .height(ghost_h)
+        .padding([0, 12])
+        .align_y(Center)
+        .clip(true)
+        .style(move |_| container::Style {
+            background: Some(
+                Color {
+                    a: if palette.is_dark { 0.94 } else { 0.97 },
+                    ..palette.surface
+                }
+                .into(),
+            ),
+            border: Border {
+                color: palette.accent,
+                width: 1.5,
+                radius: border::radius(palette.radii().control),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, if palette.is_dark { 0.45 } else { 0.22 }),
+                offset: Vector::new(0.0, 6.0),
+                blur_radius: 16.0,
+            },
+            text_color: Some(palette.text),
+            ..container::Style::default()
+        });
+
+        let floating_pill = container(pill)
+            .width(Fill)
+            .height(Fill)
+            .padding(Padding {
+                top: ghost_y,
+                left: ghost_x,
+                right: 0.0,
+                bottom: 0.0,
+            });
+
+        if let Some(target_pos) = drag.overflow_target_slot {
+            let bar = bar_rect(app, window_width);
+            let live_count = entries
+                .iter()
+                .filter(|e| e.width_weight > 0.01 && !e.closing)
+                .count();
+            let visible_count = live_count.clamp(1, MAX_DROPDOWN_VISIBLE_TABS);
+            let tabs_w = if live_count > MAX_DROPDOWN_VISIBLE_TABS {
+                (bar.width - OVERFLOW_BUTTON_WIDTH - 4.0).max(48.0)
+            } else {
+                bar.width.max(48.0)
+            };
+            let slot_w = tabs_w / visible_count as f32;
+            let indicator_x = (bar.x + slot_w * target_pos as f32 - 1.5).max(4.0);
+            let indicator = container(
+                container(space().width(3).height((bar.height - 4.0).max(16.0))).style(
+                    move |_| container::Style {
+                        background: Some(palette.accent.into()),
+                        border: border::rounded(1.5),
+                        ..container::Style::default()
+                    },
+                ),
+            )
+            .width(Fill)
+            .height(Fill)
+            .padding(Padding {
+                top: bar.y + 2.0,
+                left: indicator_x,
+                right: 0.0,
+                bottom: 0.0,
+            });
+            return Some(stack![indicator, floating_pill].width(Fill).height(Fill).into());
+        }
+
+        return Some(floating_pill.into());
+    }
     if !drag.detached && drag.detach_morph.value <= 0.01 {
         return None;
     }

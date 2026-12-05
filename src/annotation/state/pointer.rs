@@ -390,6 +390,18 @@ impl AnnotationState {
         double_click: bool,
         temp_select: bool,
     ) -> PointerDownOutcome {
+        self.pointer_down_with_mods(hit, double_click, temp_select, false)
+    }
+
+    /// Handles a left mouse press on a page with temporary `Ctrl`/`Cmd` Select
+    /// lending and `Shift` angle-constraint support (used by multi-point Polygon/Curve).
+    pub fn pointer_down_with_mods(
+        &mut self,
+        hit: PageHit,
+        double_click: bool,
+        temp_select: bool,
+        shift: bool,
+    ) -> PointerDownOutcome {
         if !self.mode_open {
             return PointerDownOutcome::default();
         }
@@ -772,16 +784,28 @@ impl AnnotationState {
                         recorded_edit,
                     };
                 }
-                let next_vis = hit.point_vis;
+                let next_vis = if shift
+                    && let Some(&last) = draft.points.last()
+                {
+                    let prev = paper.norm_to_vis(last);
+                    let (dx, dy) = super::super::geometry::constrain_angle_45(
+                        hit.point_vis.x - prev.x,
+                        hit.point_vis.y - prev.y,
+                    );
+                    VisPoint::new(prev.x + dx, prev.y + dy)
+                } else {
+                    hit.point_vis
+                };
                 let next_norm = paper.vis_to_norm(next_vis);
+                let next_screen = paper.vis_to_screen(next_vis);
                 if let Some(draft) = &mut self.multipoint {
                     let duplicate = draft.points.last().is_some_and(|prev| {
-                        paper.norm_to_screen(*prev).distance(hit.point_screen) < 1.5
+                        paper.norm_to_screen(*prev).distance(next_screen) < 1.5
                     });
                     if !duplicate {
                         draft.points.push(next_norm);
                     }
-                    draft.cursor_vis = Some(hit.point_vis);
+                    draft.cursor_vis = Some(next_vis);
                     draft.snapping_to_start = false;
                 }
                 return PointerDownOutcome {
@@ -1725,7 +1749,7 @@ impl AnnotationState {
                     mouse::Interaction::Crosshair,
                     CustomCursor::OpenCrosshair,
                 )),
-                ToolId::Hand => Some(standard(mouse::Interaction::Grab)),
+                ToolId::Hand => Some(custom(mouse::Interaction::Grab, CustomCursor::Grab)),
                 ToolId::Select | ToolId::Scale => None,
             }
         }
