@@ -1,0 +1,1938 @@
+//! View composition: floating chrome, sidebar, page views and overlays.
+
+pub mod chrome;
+pub mod crop;
+pub mod dialog;
+pub mod file_drop;
+pub mod frosted;
+pub mod icon;
+pub mod order;
+pub mod organizer;
+pub mod sidebar;
+pub mod surface;
+pub mod tabs;
+pub mod tactile;
+pub mod theme;
+pub mod transition;
+pub mod viewer;
+
+use std::time::Duration;
+
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer;
+use iced::advanced::widget::{Operation, Tree, Widget};
+use iced::advanced::{Clipboard, Shell};
+use iced::widget::{
+    button, column, container, mouse_area, progress_bar, responsive, row, space, stack, text,
+    text_input, tooltip,
+};
+use iced::{
+    Center, Color, Element, Fill, Font, Length, Padding, Rectangle, Size, Vector, border, font,
+    mouse,
+};
+
+use crate::app::ViewMode;
+use crate::app::{App, Find, Message, Tone, ToolbarControl};
+use crate::graphics;
+use icon::Icon;
+use theme::Palette;
+
+#[cfg(target_os = "macos")]
+const PINGFANG_FONT: &str =
+    "/System/Library/PrivateFrameworks/FontServices.framework/Resources/Reserved/PingFangUI.ttc";
+#[cfg(target_os = "macos")]
+static PINGFANG_AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// The interface font: the platform's own where we know its name.
+pub fn font() -> Font {
+    #[cfg(target_os = "windows")]
+    {
+        Font::with_name("Microsoft YaHei UI")
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if *PINGFANG_AVAILABLE.get_or_init(|| std::path::Path::new(PINGFANG_FONT).is_file()) {
+            Font::with_name("PingFang SC")
+        } else {
+            Font::with_name("Hiragino Sans")
+        }
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        Font::DEFAULT
+    }
+}
+
+/// A heavier cut of the interface font for titles.
+pub(crate) fn strong() -> Font {
+    Font {
+        weight: if cfg!(target_os = "windows") {
+            font::Weight::Semibold
+        } else {
+            font::Weight::Bold
+        },
+        ..font()
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn load_platform_fonts() {
+    use iced::advanced::graphics::text::font_system;
+
+    // Iced does not scan the reserved system font directory by default.
+    let mut fonts = font_system().write().unwrap();
+    match std::fs::read(PINGFANG_FONT) {
+        Ok(bytes) => fonts.load_font(bytes.into()),
+        Err(error) => log::warn!("could not load PingFang: {error}"),
+    }
+}
+
+/// Lays out a line in each cut of the interface font, which leaves the font
+/// loaded and matched for the first frame to use.
+pub fn warm_fonts() {
+    use iced::advanced::graphics::text::Paragraph;
+    use iced::advanced::text::{self, Paragraph as _};
+
+    for font in [font(), strong()] {
+        let _ = Paragraph::with_text(text::Text {
+            content: "Folio Flow 苹方中文字体 0123456789",
+            bounds: Size::INFINITE,
+            size: theme::TEXT.into(),
+            line_height: text::LineHeight::default(),
+            font,
+            align_x: text::Alignment::Default,
+            align_y: iced::alignment::Vertical::Top,
+            shaping: text::Shaping::default(),
+            wrapping: text::Wrapping::default(),
+        });
+    }
+}
+
+pub(crate) const DEFAULT_WHEEL_LINES: u32 = 3;
+pub(crate) const PIXELS_PER_WHEEL_LINE: f32 = 36.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WheelScrollMode {
+    Lines(u32),
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    Page,
+}
+
+/// Converts a system wheel scroll mode into logical pixels per mouse wheel notch
+/// for main content views (single-page reader, double-page reader, and organizer).
+pub(crate) fn wheel_scroll_step(mode: WheelScrollMode, viewport_extent: f32) -> f32 {
+    let default_step = DEFAULT_WHEEL_LINES as f32 * PIXELS_PER_WHEEL_LINE;
+    match mode {
+        WheelScrollMode::Lines(lines) => lines.clamp(1, 20) as f32 * PIXELS_PER_WHEEL_LINE,
+        WheelScrollMode::Page => (viewport_extent - 40.0).max(default_step),
+    }
+}
+
+pub(crate) fn system_wheel_scroll_mode() -> WheelScrollMode {
+    #[cfg(all(windows, not(test)))]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+        };
+
+        const WHEEL_PAGESCROLL: u32 = u32::MAX;
+
+        let mut lines: u32 = DEFAULT_WHEEL_LINES;
+        // SAFETY: `lines` is a valid stack `u32` for `SPI_GETWHEELSCROLLLINES`.
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETWHEELSCROLLLINES,
+                0,
+                Some((&mut lines as *mut u32).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+        };
+        if ok {
+            return if lines == WHEEL_PAGESCROLL {
+                WheelScrollMode::Page
+            } else {
+                WheelScrollMode::Lines(lines.clamp(1, 20))
+            };
+        }
+    }
+
+    WheelScrollMode::Lines(DEFAULT_WHEEL_LINES)
+}
+
+/// Logical pixels scrolled per mouse wheel notch in main content views.
+pub(crate) fn content_wheel_step(viewport_extent: f32) -> f32 {
+    wheel_scroll_step(system_wheel_scroll_mode(), viewport_extent)
+}
+
+/// The size the Reader gets in a window of the given size.
+#[cfg(test)]
+pub fn page_view_size(
+    window: Size,
+    sidebar_progress: f32,
+    custom_sidebar_width: Option<f32>,
+) -> Size {
+    page_view_size_for(
+        theme::ChromeStyle::Windows,
+        window,
+        sidebar_progress,
+        custom_sidebar_width,
+    )
+}
+
+#[cfg(test)]
+pub fn page_view_size_for(
+    style: theme::ChromeStyle,
+    window: Size,
+    sidebar_progress: f32,
+    custom_sidebar_width: Option<f32>,
+) -> Size {
+    let insets =
+        theme::reader_insets_for(style, window.width, sidebar_progress, custom_sidebar_width);
+
+    Size::new(
+        (window.width - insets.left - insets.right).max(1.0),
+        (window.height - insets.top - insets.bottom).max(1.0),
+    )
+}
+
+pub fn view(app: &App) -> Element<'_, Message> {
+    responsive(move |size| view_at(app, size))
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
+    let palette = app.palette;
+    let top_layout = app.top_chrome_layout_at(size.width);
+    let background = container(space())
+        .width(Fill)
+        .height(Fill)
+        .style(move |_| theme::canvas(palette));
+
+    let mark = container(Element::new(FrameMark {
+        flush_engine: app.tab.opening.is_some() && app.has_pending_engine_events(),
+    }))
+    .width(Fill)
+    .height(1)
+    .style(move |_| theme::canvas(palette));
+
+    // Group all document/transition/sidebar layers below the top chrome into
+    // `below_chrome` so conditional children (view veil, transitions, sidebar,
+    // resize handle, text editor) NEVER shift `chrome::view`'s index in the
+    // root `stack!` or reset its stateful tactile widgets.
+    let mut below_chrome = stack![background, mark];
+
+    if app.tab.viewer.document().is_some() {
+        let content: Element<'a, Message> = match app.tab.view_mode {
+            ViewMode::Reader => viewer::view_with_annotations(
+                &app.tab.viewer,
+                palette,
+                app.edit_animation.as_ref(),
+                Some(viewer::AnnotationOverlay {
+                    state: &app.tab.annotation,
+                    order: &app.tab.viewer_order,
+                    edits: app.tab.edits.current(),
+                }),
+                Message::Viewer,
+            ),
+            ViewMode::Organizer => organizer::view(app),
+        };
+        let padding = if app.immersive {
+            Padding::ZERO
+        } else {
+            match app.tab.view_mode {
+                ViewMode::Reader => app.reader_insets_at(size.width),
+                ViewMode::Organizer => Padding {
+                    top: top_layout.content_top,
+                    ..Padding::ZERO
+                },
+            }
+        };
+
+        below_chrome =
+            below_chrome.push(container(content).width(Fill).height(Fill).padding(padding));
+        if app.tab.view_mode == ViewMode::Reader
+            && !app.immersive
+            && let Some(crop_overlay) = crop::overlay_view(app)
+        {
+            below_chrome = below_chrome.push(
+                container(crop_overlay)
+                    .width(Fill)
+                    .height(Fill)
+                    .padding(padding),
+            );
+        }
+        if let Some(text_overlay) = crate::annotation::ui::text_editor_overlay(app, size) {
+            below_chrome = below_chrome.push(text_overlay);
+        }
+    } else if app.tab.opening.is_some() {
+        below_chrome = below_chrome.push(space().width(Fill).height(Fill));
+    } else {
+        below_chrome = below_chrome.push(welcome(app));
+    }
+
+    if let Some(transition) = &app.view_transition {
+        let clip_top = transition::clip_top(app, transition, size.width);
+        let clipped = container(transition::view(app, transition, clip_top))
+            .width(Fill)
+            .height(Fill)
+            .clip(true);
+        below_chrome = below_chrome.push(container(clipped).width(Fill).height(Fill).padding(
+            Padding {
+                top: clip_top,
+                ..Padding::ZERO
+            },
+        ));
+    }
+
+    let veil = app.motion.view_veil();
+    if veil > 0.001 {
+        below_chrome =
+            below_chrome.push(container(space()).width(Fill).height(Fill).style(move |_| {
+                container::Style {
+                    background: Some(
+                        Color {
+                            a: veil,
+                            ..palette.canvas
+                        }
+                        .into(),
+                    ),
+                    ..container::Style::default()
+                }
+            }));
+    }
+
+    let sidebar_progress = app.motion.sidebar.value.clamp(0.0, 1.0);
+    if !app.immersive && (app.sidebar.open || sidebar_progress > 0.001) {
+        let width = theme::effective_sidebar_width(size.width, app.sidebar.width);
+        let edge = theme::sidebar_edge_for(app.chrome_style, size.width);
+        let top = top_layout.sidebar_top;
+        let bottom = theme::sidebar_bottom_for(app.chrome_style);
+        let handle_top = match app.chrome_style {
+            theme::ChromeStyle::Windows => top,
+            theme::ChromeStyle::MacOs => top + theme::MAC_SIDEBAR_RADIUS,
+        };
+        let handle_bottom = match app.chrome_style {
+            theme::ChromeStyle::Windows => bottom,
+            theme::ChromeStyle::MacOs => bottom + theme::MAC_SIDEBAR_RADIUS,
+        };
+        below_chrome = below_chrome.push(
+            container(sidebar::view(app, width))
+                .width(width + edge)
+                .height(Fill)
+                .align_x(iced::Right)
+                .padding(Padding {
+                    top,
+                    right: (1.0 - sidebar_progress) * (width + edge),
+                    bottom,
+                    ..Padding::ZERO
+                }),
+        );
+        if app.sidebar.open && sidebar_progress >= 0.99 {
+            below_chrome = below_chrome.push(
+                container(sidebar::resize_handle(
+                    palette,
+                    width,
+                    app.sidebar_resizing(),
+                ))
+                .width(edge + width + sidebar::RESIZE_OUTSET)
+                .height(Fill)
+                .align_x(iced::Right)
+                .padding(Padding {
+                    top: handle_top,
+                    bottom: handle_bottom,
+                    ..Padding::ZERO
+                }),
+            );
+        }
+    }
+
+    let chrome_slot: Element<'a, Message> = if !app.immersive {
+        chrome::view(app, size.width)
+    } else {
+        space().width(0).height(0).into()
+    };
+    let tab_bar_slot: Element<'a, Message> = if !app.immersive
+        && let Some(tab_bar) = tabs::view(app, size.width, top_layout)
+    {
+        tab_bar
+    } else {
+        space().width(0).height(0).into()
+    };
+    let mut layers = stack![below_chrome, chrome_slot, tab_bar_slot];
+
+    if let Some(annotation_overlay) = crate::annotation::ui::view(app, size, top_layout) {
+        layers = layers.push(annotation_overlay);
+    }
+
+    if !app.immersive
+        && app.tab.view_mode == ViewMode::Reader
+        && let Some(crop_bar) = crop::action_bar(app)
+    {
+        layers = layers.push(crop_bar);
+    }
+
+    if !app.presenting()
+        && app.tab.view_mode == ViewMode::Reader
+        && app.tab.viewer.document().is_some()
+        && (app.can_navigate_back() || app.can_navigate_forward())
+    {
+        let nav_edge = theme::edge_for(app.chrome_style, size.width);
+        layers = layers.push(
+            container(navigation_capsule(app))
+                .width(Fill)
+                .height(Fill)
+                .align_x(iced::Right)
+                .align_bottom(Fill)
+                .padding(Padding {
+                    right: nav_edge,
+                    bottom: nav_edge,
+                    ..Padding::ZERO
+                }),
+        );
+    }
+
+    if app.more_open && !app.immersive {
+        let edge = theme::edge_for(app.chrome_style, size.width);
+        let menu_left = if app.chrome_style == theme::ChromeStyle::MacOs {
+            chrome::macos_title_left(app, size.width).min((size.width - 232.0).max(edge))
+        } else {
+            edge
+        };
+        layers =
+            layers.push(mouse_area(space().width(Fill).height(Fill)).on_press(Message::Escape));
+        layers = layers.push(
+            container(tactile::pop_in(
+                Vector::new(0.0, -8.0),
+                more_menu(app, (size.width - menu_left - edge).max(220.0)),
+            ))
+            .width(Fill)
+            .height(Fill)
+            .align_x(iced::Left)
+            .padding(Padding {
+                left: menu_left,
+                top: top_layout.primary_bottom + 8.0,
+                ..Padding::ZERO
+            }),
+        );
+    }
+
+    let find_progress = app.motion.find.value.clamp(0.0, 1.0);
+    if !app.immersive
+        && (app.tab.find.open || find_progress > 0.001)
+        && app.tab.viewer.document().is_some()
+    {
+        layers = layers.push(
+            container(find_bar(app))
+                .width(Fill)
+                .height(Fill)
+                .align_right(Fill)
+                .padding(Padding {
+                    top: top_layout.content_top + 8.0,
+                    right: theme::edge_for(app.chrome_style, size.width)
+                        + (1.0 - find_progress) * 420.0,
+                    ..Padding::ZERO
+                }),
+        );
+    }
+
+    if app.dialog.is_some() {
+        layers = layers.push(dialog::view(app, size));
+    }
+
+    if !app.presenting()
+        && let Some(toast) = &app.toast
+    {
+        layers = layers.push(
+            container(tactile::pop_in(
+                Vector::new(0.0, 14.0),
+                toast_view(palette, toast),
+            ))
+            .width(Fill)
+            .height(Fill)
+            .align_x(Center)
+            .align_bottom(Fill)
+            .padding(theme::edge(size.width)),
+        );
+    }
+
+    if app.presentation_fade.value > 0.005 {
+        let alpha = app.presentation_fade.value.clamp(0.0, 1.0);
+        layers = layers.push(
+            container(space().width(Fill).height(Fill))
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Color::from_rgba(0.0, 0.0, 0.0, alpha).into()),
+                    ..container::Style::default()
+                }),
+        );
+    }
+
+    Element::new(CursorScope {
+        content: layers.into(),
+    })
+}
+
+/// Transparent root wrapper that brackets each `mouse_interaction` pass so
+/// custom VectorCraft tool cursors automatically reset whenever the pointer
+/// moves off the PDF page onto any toolbar, sidebar, popover, or dialog.
+struct CursorScope<'a> {
+    content: Element<'a, Message>,
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for CursorScope<'_> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &iced::Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        crate::app::native_window::begin_cursor_pass();
+        let interaction = self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        );
+        crate::app::native_window::end_cursor_pass();
+        interaction
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+}
+
+/// Wraps a widget (such as the Sidebar or Organizer thumbnail canvas) and
+/// paints a custom GPU overlay strictly above it in a dedicated `renderer.with_layer`,
+/// so vector annotation meshes never get buried under `frame.draw_image` calls.
+pub(crate) fn with_overlay_layer<'a, Message: 'a>(
+    content: Element<'a, Message>,
+    draw_overlay: impl Fn(&mut iced::Renderer, Rectangle) + 'a,
+) -> Element<'a, Message> {
+    Element::new(OverlayLayer {
+        content,
+        draw_overlay: Box::new(draw_overlay),
+    })
+}
+
+type OverlayDrawFn<'a> = Box<dyn Fn(&mut iced::Renderer, Rectangle) + 'a>;
+
+struct OverlayLayer<'a, Message> {
+    content: Element<'a, Message>,
+    draw_overlay: OverlayDrawFn<'a>,
+}
+
+impl<Message> Widget<Message, iced::Theme, iced::Renderer> for OverlayLayer<'_, Message> {
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &iced::Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+        let bounds = layout.bounds();
+        let Some(clip) = bounds.intersection(viewport) else {
+            return;
+        };
+        use iced::advanced::Renderer as _;
+        renderer.with_layer(clip, |renderer| {
+            renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
+                (self.draw_overlay)(renderer, bounds);
+            });
+        });
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+/// A pixel-high strip that draws nothing, tells the graphics module that a
+/// frame is being drawn, and flushes an already-ready opening document before
+/// the first GPU frame paints a blank shell.
+struct FrameMark {
+    flush_engine: bool,
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for FrameMark {
+    fn size(&self) -> Size<Length> {
+        Size::new(Fill, Length::Fixed(1.0))
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::atomic(limits, Fill, 1)
+    }
+
+    fn update(
+        &mut self,
+        _tree: &mut Tree,
+        event: &iced::Event,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+        _clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        if self.flush_engine
+            && matches!(
+                event,
+                iced::Event::Window(iced::window::Event::RedrawRequested(_))
+            )
+        {
+            self.flush_engine = false;
+            shell.publish(Message::Engine);
+        }
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        _renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        graphics::pace();
+    }
+}
+
+pub(crate) fn hint<'a>(
+    palette: Palette,
+    label: impl iced::widget::text::IntoFragment<'a>,
+) -> Element<'a, Message> {
+    container(text(label).size(theme::TEXT_SMALL))
+        .padding([5, 9])
+        .style(move |_| theme::popover(palette))
+        .into()
+}
+
+/// Adaptive bottom-right floating capsule for Back / Forward jump history.
+fn navigation_capsule(app: &App) -> Element<'_, Message> {
+    let palette = app.palette;
+    let lang = app.language;
+    let back_page = app.navigation_back_page();
+    let forward_page = app.navigation_forward_page();
+
+    let capsule = surface::glass(
+        surface::SurfaceKind::Capsule,
+        palette,
+        row![
+            navigation_tool(
+                app,
+                ToolbarControl::NavBack,
+                Icon::ArrowLeft,
+                lang.navigate_back_hint(back_page),
+                back_page.is_some().then_some(Message::NavigateBack),
+            ),
+            navigation_tool(
+                app,
+                ToolbarControl::NavForward,
+                Icon::ArrowRight,
+                lang.navigate_forward_hint(forward_page),
+                forward_page.is_some().then_some(Message::NavigateForward),
+            ),
+        ]
+        .spacing(2)
+        .align_y(Center),
+    )
+    .padding([5, 6]);
+
+    mouse_area(capsule)
+        .on_press(Message::DialogIgnore)
+        .interaction(mouse::Interaction::Idle)
+        .into()
+}
+
+fn navigation_tool<'a>(
+    app: &'a App,
+    control: ToolbarControl,
+    icon: Icon,
+    label: String,
+    message: Option<Message>,
+) -> Element<'a, Message> {
+    let palette = app.palette;
+    let enabled = message.is_some();
+    let hover = if enabled {
+        app.toolbar_hover(control)
+    } else {
+        0.0
+    };
+    let color = if enabled {
+        palette.text
+    } else {
+        Color {
+            a: 0.38,
+            ..palette.faint
+        }
+    };
+
+    let btn: Element<'a, Message> = tactile::press_bounce(
+        button(container(icon.view(16.0, color)).center(theme::CONTROL))
+            .padding(0)
+            .on_press_maybe(message)
+            .style(move |_, status| theme::ghost_button_motion(palette, status, false, hover)),
+    );
+
+    let content: Element<'a, Message> = if enabled {
+        mouse_area(btn)
+            .on_enter(Message::ToolbarHover {
+                control,
+                hovered: true,
+            })
+            .on_exit(Message::ToolbarHover {
+                control,
+                hovered: false,
+            })
+            .into()
+    } else {
+        btn
+    };
+
+    tip(palette, content, label, tooltip::Position::Top)
+}
+
+/// Canonical tooltip delay shared across all floating controls.
+pub(crate) const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
+
+/// Canonical tooltip wrapper ensuring uniform delay, gap, and styling across
+/// every toolbar, sidebar, tab strip, and annotation control.
+pub(crate) fn tip<'a>(
+    palette: Palette,
+    content: impl Into<Element<'a, Message>>,
+    label: impl iced::widget::text::IntoFragment<'a>,
+    position: tooltip::Position,
+) -> Element<'a, Message> {
+    tooltip(content, hint(palette, label), position)
+        .gap(8)
+        .delay(TOOLTIP_DELAY)
+        .into()
+}
+
+/// A square toolbar button. `active` marks a toggled state; a `None`
+/// message disables it.
+pub(crate) fn tool<'a>(
+    palette: Palette,
+    icon: Icon,
+    label: &'a str,
+    message: Option<Message>,
+    active: bool,
+) -> Element<'a, Message> {
+    let color = match (&message, active) {
+        (None, _) => palette.faint,
+        (_, true) => palette.on_accent,
+        _ => palette.muted,
+    };
+
+    tip(
+        palette,
+        tactile::press_bounce(
+            button(container(icon.view(16.0, color)).center(theme::CONTROL))
+                .padding(0)
+                .on_press_maybe(message)
+                .style(move |_, status| theme::ghost_button(palette, status, active)),
+        ),
+        label,
+        tooltip::Position::Bottom,
+    )
+}
+
+fn more_menu(app: &App, available_width: f32) -> Element<'_, Message> {
+    const MENU_WIDTH: f32 = 220.0;
+    const MENU_PADDING: f32 = 6.0;
+    const SUBMENU_GAP: f32 = 4.0;
+    const RECENT_ROW_OFFSET: f32 = 34.0;
+
+    let palette = app.palette;
+    let lang = app.language;
+    let ready =
+        app.tab.viewer.document().is_some() && !app.document_busy() && app.tab.opening.is_none();
+    let rule = || {
+        container(space().height(1))
+            .width(Fill)
+            .style(move |_| theme::rule(palette))
+    };
+    let primary_item = |label, shortcut, message| -> Element<'_, Message> {
+        mouse_area(menu_item(label, shortcut, message, palette))
+            .on_enter(Message::SetRecentMenu(false))
+            .into()
+    };
+
+    let recent_trigger = recent_menu_trigger(
+        lang.pick("最近打开", "Open Recent"),
+        !app.document_busy(),
+        app.recent_menu_open,
+        palette,
+    );
+
+    let primary = container(
+        column![
+            primary_item(
+                lang.pick("打开…", "Open…"),
+                "Ctrl+O",
+                (!app.document_busy()).then_some(Message::OpenDialog),
+            ),
+            recent_trigger,
+            primary_item(
+                lang.pick("保存", "Save"),
+                "Ctrl+S",
+                (ready && app.is_dirty()).then_some(Message::Save),
+            ),
+            primary_item(
+                lang.pick("另存为…", "Save As…"),
+                "Ctrl+Shift+S",
+                ready.then_some(Message::SaveAs),
+            ),
+            primary_item(
+                lang.pick("关闭当前文档", "Close Document"),
+                "",
+                ready.then_some(Message::CloseDocument),
+            ),
+            primary_item(
+                lang.pick("合并所有窗口", "Merge All Windows"),
+                "",
+                (!app.document_busy() && app.tab.opening.is_none() && app.can_merge_windows)
+                    .then_some(Message::MergeAllWindows),
+            ),
+            rule(),
+            primary_item(
+                lang.pick("查找…", "Find…"),
+                "Ctrl+F",
+                app.tab.viewer.document().is_some().then_some(Message::Find),
+            ),
+            primary_item(
+                lang.pick("打印…", "Print…"),
+                "Ctrl+P",
+                ready.then_some(Message::Print),
+            ),
+            primary_item(
+                lang.pick("压缩 PDF…", "Compress PDF…"),
+                "",
+                ready.then_some(Message::Compact),
+            ),
+            primary_item(
+                lang.pick("导出…", "Export…"),
+                "Ctrl+E",
+                ready.then_some(Message::Export),
+            ),
+            rule(),
+            primary_item(
+                lang.pick("设置…", "Settings…"),
+                "",
+                Some(Message::ShowSettings),
+            ),
+            primary_item(
+                lang.pick("退出", "Quit"),
+                "",
+                Some(Message::WindowAction(crate::app::WindowAction::Close)),
+            ),
+        ]
+        .spacing(3)
+        .width(MENU_WIDTH),
+    )
+    .padding(MENU_PADDING)
+    .style(move |_| theme::popover(palette));
+
+    let mut content = row![primary];
+    if app.recent_menu_open {
+        let submenu_width =
+            (available_width - MENU_WIDTH - MENU_PADDING * 2.0 - SUBMENU_GAP - MENU_PADDING * 2.0)
+                .clamp(180.0, 280.0);
+        let submenu = container(recent_submenu(app, submenu_width)).padding(Padding {
+            top: RECENT_ROW_OFFSET,
+            left: SUBMENU_GAP,
+            ..Padding::ZERO
+        });
+        content = content.push(submenu);
+    }
+
+    mouse_area(content)
+        .on_exit(Message::SetRecentMenu(false))
+        .into()
+}
+
+fn recent_menu_trigger<'a>(
+    label: &'a str,
+    enabled: bool,
+    expanded: bool,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let text_color = if enabled { palette.text } else { palette.faint };
+    let chevron_color = if enabled {
+        palette.muted
+    } else {
+        palette.faint
+    };
+    let btn = button(
+        row![
+            text(label).size(theme::TEXT_SMALL).color(text_color),
+            space().width(Fill),
+            Icon::ChevronRight.view(13.0, chevron_color),
+        ]
+        .align_y(Center),
+    )
+    .padding([7, 9])
+    .width(Fill)
+    .on_press_maybe(enabled.then_some(Message::SetRecentMenu(true)))
+    .style(move |_, status| {
+        let effective = if expanded && matches!(status, button::Status::Active) {
+            button::Status::Hovered
+        } else {
+            status
+        };
+        theme::ghost_button(palette, effective, false)
+    });
+
+    mouse_area(btn)
+        .on_enter(Message::SetRecentMenu(true))
+        .into()
+}
+
+fn recent_submenu(app: &App, width: f32) -> Element<'_, Message> {
+    let palette = app.palette;
+    let lang = app.language;
+    let enabled = !app.document_busy();
+
+    let mut items = column![].spacing(3).width(width);
+    if app.recent_files.is_empty() {
+        items = items.push(
+            container(
+                text(lang.pick("暂无最近打开的文档", "No recent documents"))
+                    .size(theme::TEXT_SMALL)
+                    .color(palette.muted),
+            )
+            .padding([7, 9])
+            .width(Fill),
+        );
+    } else {
+        let labels = crate::preferences::recent_display_labels(&app.recent_files);
+        let current_key = app
+            .tab
+            .viewer
+            .document()
+            .map(|doc| crate::instance::normalize_document_key(&doc.path));
+
+        for (path, label) in app.recent_files.iter().zip(labels) {
+            let is_current = current_key.as_deref()
+                == Some(crate::instance::normalize_document_key(path).as_str());
+            let color = if enabled { palette.text } else { palette.faint };
+            let mut line = row![].spacing(6).align_y(Center);
+            if is_current {
+                line = line.push(text("●").size(8).color(palette.accent));
+            }
+            line = line.push(
+                container(
+                    text(label)
+                        .size(theme::TEXT_SMALL)
+                        .color(color)
+                        .wrapping(text::Wrapping::None),
+                )
+                .width(Fill)
+                .clip(true),
+            );
+            let entry = button(line)
+                .padding([7, 9])
+                .width(Fill)
+                .on_press_maybe(enabled.then(|| Message::OpenRecent(path.clone())))
+                .style(move |_, status| theme::ghost_button(palette, status, false));
+            items = items.push(
+                tooltip(
+                    entry,
+                    hint(palette, path.to_string_lossy().into_owned()),
+                    tooltip::Position::Right,
+                )
+                .gap(8)
+                .delay(Duration::from_millis(500)),
+            );
+        }
+
+        items = items
+            .push(
+                container(space().height(1))
+                    .width(Fill)
+                    .style(move |_| theme::rule(palette)),
+            )
+            .push(menu_item(
+                lang.pick("清除最近记录", "Clear Recent"),
+                "",
+                Some(Message::ClearRecentFiles),
+                palette,
+            ));
+    }
+
+    container(items)
+        .padding(6)
+        .style(move |_| theme::popover(palette))
+        .into()
+}
+
+fn menu_item<'a>(
+    label: &'a str,
+    shortcut: &'a str,
+    message: Option<Message>,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let color = if message.is_some() {
+        palette.text
+    } else {
+        palette.faint
+    };
+    button(
+        row![
+            text(label).size(theme::TEXT_SMALL).color(color),
+            space().width(Fill),
+            text(shortcut).size(11).color(palette.muted),
+        ]
+        .align_y(Center),
+    )
+    .padding([7, 9])
+    .width(Fill)
+    .on_press_maybe(message)
+    .style(move |_, status| theme::ghost_button(palette, status, false))
+    .into()
+}
+
+/// The find bar, floating over the top right of the page view.
+fn find_bar(app: &App) -> Element<'_, Message> {
+    let palette = app.palette;
+    let lang = app.language;
+    let find = &app.tab.find;
+    let count = app.tab.viewer.match_count();
+    let more = if find.capped { "+" } else { "" };
+
+    let (status, color) = match (count, app.tab.viewer.current_match()) {
+        (0, _) if find.query.trim().is_empty() => (String::new(), palette.muted),
+        (0, _) if find.searching => (lang.pick("正在查找…", "Searching…").into(), palette.muted),
+        (0, _) => (lang.pick("未找到结果", "No results").into(), palette.danger),
+        (_, Some(current)) => (
+            lang.find_progress(current, count, find.capped),
+            palette.muted,
+        ),
+        (_, None) => (format!("{count}{more}"), palette.muted),
+    };
+
+    let field = text_input(lang.pick("在文档中查找", "Find in document"), &find.query)
+        .id(Find::FIELD)
+        .on_input(Message::FindInput)
+        .on_submit(Message::FindSubmit)
+        .size(theme::TEXT)
+        .padding([4, 6])
+        .width(210)
+        .style(move |_, status| theme::input(palette, status));
+
+    let step = |direction: i8| (count > 0).then_some(Message::FindStep(direction));
+
+    let bar = container(
+        row![
+            Icon::Search.view(15.0, palette.muted),
+            space().width(8),
+            field,
+            container(
+                text(status)
+                    .size(theme::TEXT_SMALL)
+                    .color(color)
+                    .wrapping(text::Wrapping::None),
+            )
+            .width(96)
+            .align_x(iced::Right)
+            .padding([0, 8]),
+            tool(
+                palette,
+                Icon::ChevronUp,
+                lang.pick("上一个  Shift+Enter", "Previous  Shift+Enter"),
+                step(-1),
+                false,
+            ),
+            tool(
+                palette,
+                Icon::ChevronDown,
+                lang.pick("下一个  Enter", "Next  Enter"),
+                step(1),
+                false,
+            ),
+            tool(
+                palette,
+                Icon::Close,
+                lang.pick("关闭  Esc", "Close  Esc"),
+                Some(Message::Escape),
+                false,
+            ),
+        ]
+        .spacing(2)
+        .align_y(Center),
+    )
+    .padding(Padding::new(6.0).left(10.0))
+    .style(move |_| theme::popover(palette));
+
+    mouse_area(bar).interaction(mouse::Interaction::Idle).into()
+}
+
+fn welcome(app: &App) -> Element<'_, Message> {
+    let palette = app.palette;
+    let lang = app.language;
+
+    let open = tactile::press_bounce(
+        button(
+            text(lang.pick("打开 PDF 或图片", "Open PDF or image"))
+                .size(theme::TEXT)
+                .font(strong()),
+        )
+        .padding([8, 16])
+        .on_press(Message::OpenDialog)
+        .style(move |_, status| theme::primary_button(palette, status)),
+    );
+
+    container(
+        column![
+            Icon::Document.view(40.0, palette.faint),
+            space().height(6),
+            text(lang.pick("尚未打开文档", "No document open"))
+                .size(17)
+                .font(strong())
+                .color(palette.text),
+            text(lang.pick(
+                "将 PDF 或图片拖到此处，或按 Ctrl+O 打开",
+                "Drop a PDF or image here, or press Ctrl+O to open",
+            ))
+            .size(theme::TEXT)
+            .color(palette.muted),
+            space().height(10),
+            open,
+        ]
+        .spacing(6)
+        .align_x(Center),
+    )
+    .center(Fill)
+    .into()
+}
+
+fn toast_view<'a>(palette: Palette, toast: &'a crate::app::Toast) -> Element<'a, Message> {
+    let color = match toast.tone {
+        Tone::Info => palette.text,
+        Tone::Error => palette.danger,
+    };
+
+    let mut content = column![text(toast.text.as_str()).size(theme::TEXT).color(color)].spacing(8);
+
+    if let Some(progress) = toast.progress {
+        content = content.push(
+            container(progress_bar(0.0..=1.0, progress).girth(3).style(move |_| {
+                progress_bar::Style {
+                    background: palette.hover.into(),
+                    bar: palette.accent.into(),
+                    border: border::rounded(palette.radii().progress),
+                }
+            }))
+            .width(220),
+        );
+    }
+
+    let action_btn = toast.action.as_ref().map(|action| {
+        button(
+            text(action.label.as_str())
+                .size(theme::TEXT_SMALL)
+                .color(palette.text),
+        )
+        .padding([4, 10])
+        .on_press(action.message.clone())
+        .style(move |_, status| theme::ghost_button(palette, status, false))
+    });
+
+    let dismiss = (toast.tone == Tone::Error).then(|| {
+        button(container(Icon::Close.view(13.0, palette.muted)).center(20))
+            .padding(0)
+            .on_press(Message::DismissToast)
+            .style(move |_, status| theme::ghost_button(palette, status, false))
+    });
+
+    container(
+        row![content]
+            .push(action_btn)
+            .push(dismiss)
+            .spacing(12)
+            .align_y(Center),
+    )
+    .padding([10, 14])
+    .max_width(520)
+    .style(move |_| theme::popover(palette))
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use iced::{Point, window};
+
+    use super::*;
+    use crate::app::Options;
+    use crate::engine::{DocInfo, PageSize};
+    use crate::ui::viewer::Interaction;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pingfang_is_loaded_and_selected() {
+        use iced::advanced::graphics::text::font_system;
+
+        assert!(std::path::Path::new(PINGFANG_FONT).is_file());
+        load_platform_fonts();
+
+        let mut fonts = font_system().write().unwrap();
+        assert!(
+            fonts
+                .raw()
+                .db()
+                .faces()
+                .any(|face| face.families.iter().any(|(name, _)| name == "PingFang SC"))
+        );
+        assert_eq!(font().family, font::Family::Name("PingFang SC"));
+    }
+
+    #[test]
+    fn pages_sidebar_routes_wheel_events_by_pointer_location() {
+        let window = Size::new(1360.0, 870.0);
+        let (mut app, _) = App::boot(Options::default());
+        app.sidebar.open = true;
+        app.sidebar.show(sidebar::Tab::Pages);
+        app.motion.sidebar.value = 1.0;
+        app.motion.sidebar.target = 1.0;
+        app.tab.viewer.set_document(Arc::new(DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![
+                PageSize {
+                    width: 612.0,
+                    height: 792.0,
+                };
+                20
+            ],
+            outline: Vec::new(),
+        }));
+
+        for (point, in_sidebar) in [
+            (Point::new(700.0, 400.0), false),
+            (Point::new(100.0, 400.0), true),
+        ] {
+            let mut ui =
+                iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+            let wheel = iced::Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+            });
+
+            ui.point_at(point);
+            ui.simulate([iced::Event::Window(window::Event::RedrawRequested(
+                Instant::now(),
+            ))]);
+            ui.simulate([wheel]);
+
+            let messages: Vec<_> = ui.into_messages().collect();
+            let reader_scrolls = messages
+                .iter()
+                .filter(|message| matches!(message, Message::Viewer(Interaction::Scrolled { .. })))
+                .count();
+            let sidebar_scrolls = messages
+                .iter()
+                .filter(|message| matches!(message, Message::SidebarWheel(_)))
+                .count();
+            let expected = if in_sidebar { (0, 1) } else { (1, 0) };
+
+            assert_eq!((reader_scrolls, sidebar_scrolls), expected, "{messages:?}");
+        }
+    }
+
+    #[test]
+    fn outline_sidebar_captures_wheel_for_smooth_scrolling() {
+        let (mut app, _) = App::boot(Options::default());
+        app.sidebar.open = true;
+        app.sidebar.show(sidebar::Tab::Outline);
+        let doc = Arc::new(DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![
+                PageSize {
+                    width: 612.0,
+                    height: 792.0
+                };
+                20
+            ],
+            outline: (0..100)
+                .map(|i| crate::engine::OutlineItem {
+                    title: format!("Chapter {i}"),
+                    depth: 0,
+                    page: Some(i % 20),
+                })
+                .collect(),
+        });
+        app.sidebar.set_document(&doc);
+        app.tab.viewer.set_document(doc);
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            Size::new(1360.0, 870.0),
+            app.view(),
+        );
+        ui.point_at(Point::new(100.0, 400.0));
+        ui.simulate([iced::Event::Window(window::Event::RedrawRequested(
+            Instant::now(),
+        ))]);
+        ui.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+        })]);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::SidebarScrolled(_))),
+            "{messages:?}"
+        );
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| matches!(m, Message::SidebarWheel(56.0)))
+                .count(),
+            1
+        );
+        assert!(
+            !messages
+                .iter()
+                .any(|m| matches!(m, Message::Viewer(Interaction::Scrolled { .. })))
+        );
+    }
+
+    #[test]
+    fn immersive_reader_uses_the_entire_window() {
+        let (mut app, _) = App::boot(Options::default());
+        app.immersive = true;
+        app.sidebar.open = true;
+        app.tab.viewer.set_document(Arc::new(DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![
+                PageSize {
+                    width: 612.0,
+                    height: 792.0
+                };
+                3
+            ],
+            outline: Vec::new(),
+        }));
+        let size = Size::new(1360.0, 870.0);
+        let mut simulator =
+            iced_test::Simulator::with_size(iced::Settings::default(), size, app.view());
+        simulator.simulate([iced::Event::Window(window::Event::RedrawRequested(
+            Instant::now(),
+        ))]);
+        let sizes: Vec<_> = simulator
+            .into_messages()
+            .filter_map(|message| match message {
+                Message::Viewer(Interaction::Resized(size)) => Some(size),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sizes, [size]);
+    }
+
+    /// Start-up renders the first screen before there is a window to lay
+    /// out, so what it assumes about the layout has to hold.
+    #[test]
+    fn page_view_size_is_where_the_layout_puts_it() {
+        let window = Size::new(1360.0, 870.0);
+
+        for sidebar in [true, false] {
+            let (mut app, _) = App::boot(Options::default());
+
+            app.sidebar.open = sidebar;
+            app.motion.sidebar.value = if sidebar { 1.0 } else { 0.0 };
+            app.motion.sidebar.target = app.motion.sidebar.value;
+            app.tab.viewer.set_document(Arc::new(DocInfo {
+                id: 1,
+                path: PathBuf::new(),
+                title: String::new(),
+                pages: vec![
+                    PageSize {
+                        width: 612.0,
+                        height: 792.0,
+                    };
+                    3
+                ],
+                outline: Vec::new(),
+            }));
+
+            let mut ui =
+                iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+
+            ui.simulate([iced::Event::Window(window::Event::RedrawRequested(
+                Instant::now(),
+            ))]);
+
+            let sizes: Vec<Size> = ui
+                .into_messages()
+                .filter_map(|message| match message {
+                    Message::Viewer(Interaction::Resized(size)) => Some(size),
+                    _ => None,
+                })
+                .collect();
+
+            assert_eq!(
+                sizes,
+                [page_view_size_for(
+                    app.chrome_style,
+                    window,
+                    app.motion.sidebar.value,
+                    app.sidebar.width
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn custom_sidebar_width_matches_page_view_size_and_drag_handle() {
+        let window = Size::new(1360.0, 870.0);
+        let (mut app, _) = App::boot(Options::default());
+        app.sidebar.open = true;
+        app.motion.sidebar.value = 1.0;
+        app.motion.sidebar.target = 1.0;
+        app.tab.viewer.set_document(Arc::new(DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![
+                PageSize {
+                    width: 612.0,
+                    height: 792.0,
+                };
+                20
+            ],
+            outline: Vec::new(),
+        }));
+
+        // 1. Custom width shifts the laid-out viewer to match page_view_size.
+        app.sidebar.width = Some(360.0);
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.simulate([iced::Event::Window(window::Event::RedrawRequested(
+            Instant::now(),
+        ))]);
+        let sizes: Vec<Size> = ui
+            .into_messages()
+            .filter_map(|message| match message {
+                Message::Viewer(Interaction::Resized(size)) => Some(size),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sizes,
+            [page_view_size_for(
+                app.chrome_style,
+                window,
+                1.0,
+                app.sidebar.width
+            )]
+        );
+
+        // 2. Dragging the right edge emits Begin, Preview, and Commit without touching Viewer.
+        app.sidebar.width = None;
+        let edge_x = theme::sidebar_edge_for(app.chrome_style, window.width)
+            + theme::sidebar_width(window.width)
+            + 2.0;
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.point_at(Point::new(edge_x, 400.0));
+        ui.simulate([
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(edge_x + 100.0, 400.0),
+            }),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ]);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::SidebarResize(sidebar::Resize::Begin))),
+            "{messages:?}"
+        );
+        assert!(
+            messages.iter().any(|m| matches!(
+                m,
+                Message::SidebarResize(sidebar::Resize::Preview(w))
+                    if (*w - (theme::SIDEBAR_WIDTH + 100.0)).abs() < 1.0
+            )),
+            "{messages:?}"
+        );
+        assert!(
+            messages.iter().any(|m| matches!(
+                m,
+                Message::SidebarResize(sidebar::Resize::Commit(w))
+                    if (*w - (theme::SIDEBAR_WIDTH + 100.0)).abs() < 1.0
+            )),
+            "{messages:?}"
+        );
+        assert!(
+            !messages
+                .iter()
+                .any(|m| matches!(m, Message::SidebarPageDrag { .. })),
+            "{messages:?}"
+        );
+
+        // 3. Double-clicking the resize edge resets to default width.
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.point_at(Point::new(edge_x, 400.0));
+        ui.simulate([
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ]);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::SidebarResize(sidebar::Resize::Reset))),
+            "{messages:?}"
+        );
+
+        // 4. Pressing inside the sidebar scrollbar area does not steal clicks for resize.
+        let scrollbar_x = theme::sidebar_edge_for(app.chrome_style, window.width)
+            + theme::sidebar_width(window.width)
+            - 6.0;
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.point_at(Point::new(scrollbar_x, 400.0));
+        ui.simulate([
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ]);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            !messages
+                .iter()
+                .any(|m| matches!(m, Message::SidebarResize(_))),
+            "{messages:?}"
+        );
+
+        // 5. Open menu backdrop blocks the resize handle underneath.
+        app.more_open = true;
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.point_at(Point::new(edge_x, 400.0));
+        ui.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Left,
+        ))]);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            !messages
+                .iter()
+                .any(|m| matches!(m, Message::SidebarResize(_))),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
+    fn main_views_share_system_wheel_step_while_sidebar_stays_compact() {
+        assert_eq!(wheel_scroll_step(WheelScrollMode::Lines(0), 800.0), 36.0);
+        assert_eq!(wheel_scroll_step(WheelScrollMode::Lines(3), 800.0), 108.0);
+        assert_eq!(wheel_scroll_step(WheelScrollMode::Lines(6), 800.0), 216.0);
+        assert_eq!(wheel_scroll_step(WheelScrollMode::Lines(50), 800.0), 720.0);
+        assert_eq!(wheel_scroll_step(WheelScrollMode::Page, 800.0), 760.0);
+        assert_eq!(wheel_scroll_step(WheelScrollMode::Page, 100.0), 108.0);
+
+        let window = Size::new(1360.0, 870.0);
+        let (mut app, _) = App::boot(Options::default());
+        app.sidebar.open = true;
+        app.motion.sidebar.value = 1.0;
+        app.motion.sidebar.target = 1.0;
+        let doc = Arc::new(DocInfo {
+            id: 1,
+            path: PathBuf::new(),
+            title: String::new(),
+            pages: vec![
+                PageSize {
+                    width: 612.0,
+                    height: 792.0,
+                };
+                20
+            ],
+            outline: Vec::new(),
+        });
+        app.tab.order.reset(20);
+        app.tab.viewer_order.reset(20);
+        app.sidebar.set_document(&doc);
+        app.tab.viewer.set_document(doc);
+
+        let wheel = iced::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+        });
+        let expected_main = DEFAULT_WHEEL_LINES as f32 * PIXELS_PER_WHEEL_LINE;
+
+        // Single-page and double-page Reader emit the same step.
+        for double_page in [false, true] {
+            app.tab.view_mode = ViewMode::Reader;
+            app.tab.viewer.set_double_page(double_page);
+            let mut ui =
+                iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+            ui.point_at(Point::new(700.0, 400.0));
+            ui.simulate([wheel.clone()]);
+            let dy: Vec<f32> = ui
+                .into_messages()
+                .filter_map(|m| match m {
+                    Message::Viewer(Interaction::Scrolled { dy, .. }) => Some(dy),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(dy, [expected_main]);
+        }
+
+        // Organizer emits the exact same step.
+        app.tab.view_mode = ViewMode::Organizer;
+        app.sidebar.open = false;
+        app.motion.sidebar.value = 0.0;
+        app.motion.sidebar.target = 0.0;
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.point_at(Point::new(700.0, 400.0));
+        ui.simulate([wheel.clone()]);
+        let organizer_dy: Vec<f32> = ui
+            .into_messages()
+            .filter_map(|m| match m {
+                Message::OrganizerScrolled(dy) => Some(dy),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(organizer_dy, [expected_main]);
+
+        // Sidebar stays at its compact 56px step.
+        app.tab.view_mode = ViewMode::Reader;
+        app.sidebar.open = true;
+        app.motion.sidebar.value = 1.0;
+        app.motion.sidebar.target = 1.0;
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), window, app.view());
+        ui.point_at(Point::new(100.0, 400.0));
+        ui.simulate([wheel]);
+        let sidebar_dy: Vec<f32> = ui
+            .into_messages()
+            .filter_map(|m| match m {
+                Message::SidebarWheel(dy) => Some(dy),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sidebar_dy, [56.0]);
+    }
+
+    #[test]
+    fn file_menu_recent_submenu_opens_on_hover_and_triggers_open() {
+        let window = Size::new(1360.0, 870.0);
+        let (mut app, _) = App::boot(Options::default());
+        let first = PathBuf::from("C:/docs/alpha/report.pdf");
+        let second = PathBuf::from("C:/docs/beta/slides.pdf");
+        app.recent_files = vec![first.clone(), second.clone()];
+
+        // 1. Opening File menu starts with Recent submenu collapsed.
+        let _ = app.update(Message::ToggleMore);
+        assert!(app.more_open);
+        assert!(!app.recent_menu_open);
+
+        let settings = iced::Settings {
+            default_font: font(),
+            ..iced::Settings::default()
+        };
+
+        let move_to = |ui: &mut iced_test::Simulator<'_, Message>, position: Point| {
+            ui.point_at(position);
+            ui.simulate([iced::Event::Mouse(mouse::Event::CursorMoved { position })]);
+        };
+
+        // 2. Hovering "最近打开" emits SetRecentMenu(true).
+        let mut ui = iced_test::Simulator::with_size(settings.clone(), window, app.view());
+        let recent_trigger = ui.find("最近打开").expect("Recent menu item is rendered");
+        let trigger_center = recent_trigger.visible_bounds().unwrap().center();
+        let open_item = ui.find("打开…").expect("Open menu item is rendered");
+        let open_center = open_item.visible_bounds().unwrap().center();
+        move_to(&mut ui, trigger_center);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::SetRecentMenu(true))),
+            "hovering 最近打开 did not open submenu: {messages:?}"
+        );
+
+        // 3. With submenu open, recent files appear and clicking one emits OpenRecent.
+        let _ = app.update(Message::SetRecentMenu(true));
+        assert!(app.recent_menu_open);
+
+        let mut ui = iced_test::Simulator::with_size(settings.clone(), window, app.view());
+        let entry = ui.find("report.pdf").expect("first recent entry shown");
+        assert!(ui.find("slides.pdf").is_ok());
+        assert!(ui.find("清除最近记录").is_ok());
+
+        // Move across the gap from trigger to submenu entry without collapsing.
+        let entry_center = entry.visible_bounds().unwrap().center();
+        move_to(&mut ui, trigger_center);
+        move_to(
+            &mut ui,
+            Point::new((trigger_center.x + entry_center.x) * 0.5, entry_center.y),
+        );
+        move_to(&mut ui, entry_center);
+        ui.simulate(iced_test::simulator::click());
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            !messages
+                .iter()
+                .any(|m| matches!(m, Message::SetRecentMenu(false))),
+            "moving across hover bridge closed submenu: {messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::OpenRecent(path) if path == &first)),
+            "clicking recent entry did not emit OpenRecent: {messages:?}"
+        );
+
+        // 4. Hovering another primary item closes the submenu.
+        let mut ui = iced_test::Simulator::with_size(settings.clone(), window, app.view());
+        move_to(&mut ui, open_center);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::SetRecentMenu(false))),
+            "hovering another item did not close submenu: {messages:?}"
+        );
+
+        // 5. Moving completely outside the menu + submenu also closes the submenu.
+        let mut ui = iced_test::Simulator::with_size(settings, window, app.view());
+        move_to(&mut ui, entry_center);
+        move_to(&mut ui, Point::new(900.0, 500.0));
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::SetRecentMenu(false))),
+            "exiting menu did not close submenu: {messages:?}"
+        );
+
+        // 5. ClearRecentFiles empties the list and Escape closes both menus.
+        let _ = app.update(Message::ClearRecentFiles);
+        assert!(app.recent_files.is_empty());
+        assert!(!app.recent_menu_open);
+        let _ = app.update(Message::SetRecentMenu(true));
+        assert!(app.recent_menu_open);
+        let _ = app.update(Message::Escape);
+        assert!(!app.more_open);
+        assert!(!app.recent_menu_open);
+    }
+}
+
+pub mod wheel_gate;

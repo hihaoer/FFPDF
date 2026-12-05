@@ -1,0 +1,157 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Outlines 10 0 R /PageMode /UseOutlines >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R 14 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 7 0 R /F2 8 0 R /F3 9 0 R >> >> /Annots [17 0 R 18 0 R 19 0 R 20 0 R 21 0 R] >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /F1 7 0 R /F2 8 0 R /F3 9 0 R >> >> /Annots [22 0 R 23 0 R] >>
+endobj
+5 0 obj
+<< /Length 596 >>
+stream
+BT
+/F2 24 Tf 1 0 0 1 72 720 Tm (Sample Document) Tj
+/F2 16 Tf 1 0 0 1 72 680 Tm (Introduction) Tj
+/F1 11 Tf 1 0 0 1 72 656 Tm (This fixture exercises the text layer of the reader. It has) Tj
+/F1 11 Tf 1 0 0 1 72 642 Tm (enough body text for the exporter to find the body size, a hyphen-) Tj
+/F1 11 Tf 1 0 0 1 72 628 Tm (ated word, and a second paragraph below.) Tj
+/F1 11 Tf 1 0 0 1 72 600 Tm (The second paragraph is separated by vertical space.) Tj
+/F1 11 Tf 1 0 0 1 72 572 Tm (ï first item) Tj
+/F1 11 Tf 1 0 0 1 72 558 Tm (ï second item) Tj
+/F3 10 Tf 1 0 0 1 72 530 Tm (let answer = 42;) Tj
+ET
+endstream
+endobj
+6 0 obj
+<< /Length 216 >>
+stream
+BT
+/F2 16 Tf 1 0 0 1 72 720 Tm (Results) Tj
+/F1 11 Tf 1 0 0 1 72 696 Tm (The second page holds the closing remarks of the document.) Tj
+/F1 11 Tf 1 0 0 1 72 668 Tm (It is described at https://example.com/docs.) Tj
+ET
+endstream
+endobj
+7 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+8 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+9 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>
+endobj
+10 0 obj
+<< /Type /Outlines /First 11 0 R /Last 12 0 R /Count 2 >>
+endobj
+11 0 obj
+<< /Title (Introduction) /Parent 10 0 R /Next 12 0 R /Dest [3 0 R /XYZ 72 700 0] >>
+endobj
+12 0 obj
+<< /Title (Results) /Parent 10 0 R /Prev 11 0 R /Dest [4 0 R /XYZ 72 740 0] >>
+endobj
+13 0 obj
+<< /Title (Sample Document) >>
+endobj
+14 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 15 0 R /Resources << /Font << /F1 7 0 R /F2 8 0 R /F3 9 0 R >> /XObject << /Fm1 16 0 R >> >> >>
+endobj
+15 0 obj
+<< /Length 894 >>
+stream
+BT
+/F1 11 Tf 1 0 0 1 72 715 Tm (Table 1: Scores by model.) Tj
+/F1 11 Tf 1 0 0 1 76 687 Tm (Model) Tj
+/F1 11 Tf 1 0 0 1 200 687 Tm (Score) Tj
+/F1 11 Tf 1 0 0 1 290 687 Tm (Cost) Tj
+/F1 11 Tf 1 0 0 1 76 667 Tm (Small) Tj
+/F1 11 Tf 1 0 0 1 200 667 Tm (27.3) Tj
+/F1 11 Tf 1 0 0 1 290 667 Tm (3.3) Tj
+/F1 11 Tf 1 0 0 1 76 652 Tm (Big net) Tj
+/F1 11 Tf 1 0 0 1 200 652 Tm (28.4) Tj
+/F1 11 Tf 1 0 0 1 290 652 Tm (2.3) Tj
+/F1 11 Tf 1 0 0 1 77 586 Tm (Option) Tj
+/F1 11 Tf 1 0 0 1 177 586 Tm (Description) Tj
+/F3 11 Tf 1 0 0 1 77 566 Tm (-p) Tj
+/F1 11 Tf 1 0 0 1 177 566 Tm (Show the patch introduced) Tj
+/F1 11 Tf 1 0 0 1 177 553 Tm (with each commit.) Tj
+/F3 11 Tf 1 0 0 1 77 534 Tm (--stat) Tj
+/F1 11 Tf 1 0 0 1 177 534 Tm (Show statistics.) Tj
+ET
+0.5 w
+72 580 100 20 re S
+172 580 228 20 re S
+72 548 100 32 re S
+172 548 228 32 re S
+72 528 100 20 re S
+172 528 228 20 re S
+q 1 0 0 1 30 -40 cm /Fm1 Do Q
+endstream
+endobj
+16 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Length 68 >>
+stream
+0.8 w
+42 740 m 330 740 l S
+42 722 m 330 722 l S
+42 680 m 330 680 l S
+endstream
+endobj
+17 0 obj
+<< /Type /Annot /Subtype /Square /Rect [500 700 520 720] /F 2 >>
+endobj
+18 0 obj
+<< /Type /Annot /Subtype /Link /Border [0 0 0] /Rect [72 653 200 667] /A << /S /URI /URI (https://example.com/folio?q=1) >> >>
+endobj
+19 0 obj
+<< /Type /Annot /Subtype /Link /Border [0 0 0] /Rect [72 597 200 611] /Dest [4 0 R /XYZ 72 740 0] >>
+endobj
+20 0 obj
+<< /Type /Annot /Subtype /Link /Border [0 0 0] /Rect [72 569 140 583] /A << /S /GoTo /D [14 0 R /Fit] >> >>
+endobj
+21 0 obj
+<< /Type /Annot /Subtype /Link /Border [0 0 0] /Rect [72 555 140 569] /A << /S /Launch /F (cmd.exe) >> >>
+endobj
+22 0 obj
+<< /Type /Annot /Subtype /Link /Border [0 0 0] /Rect [72 692 200 706] /A << /S /URI /URI (http://example.com/b˙squeda#cafÈ) >> >>
+endobj
+23 0 obj
+<< /Type /Annot /Subtype /Link /Border [0 0 0] /Rect [160 665 250 679] /A << /S /URI /URI (https://example.com/) >> >>
+endobj
+xref
+0 24
+0000000000 65535 f 
+0000000015 00000 n 
+0000000104 00000 n 
+0000000174 00000 n 
+0000000365 00000 n 
+0000000535 00000 n 
+0000001182 00000 n 
+0000001449 00000 n 
+0000001546 00000 n 
+0000001648 00000 n 
+0000001743 00000 n 
+0000001817 00000 n 
+0000001917 00000 n 
+0000002012 00000 n 
+0000002059 00000 n 
+0000002234 00000 n 
+0000003180 00000 n 
+0000003349 00000 n 
+0000003430 00000 n 
+0000003573 00000 n 
+0000003690 00000 n 
+0000003814 00000 n 
+0000003936 00000 n 
+0000004082 00000 n 
+trailer
+<< /Size 24 /Root 1 0 R /Info 13 0 R >>
+startxref
+4217
+%%EOF

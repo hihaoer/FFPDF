@@ -1,0 +1,19 @@
+/target
+# Prebuilt PDFium binaries; fetch with scripts/fetch-pdfium.sh
+/vendor/pdfium
+/dist
+
+# Local collaboration records include workstation paths and private benchmark sources.
+/docs/WORKING_MEMORY.yaml
+/docs/PERFORMANCE.md
+/docs/UPSTREAM_ANALYSIS.md
+
+# OS metadata
+.DS_Store
+._*
+Thumbs.db
+desktop.ini
+
+# Serena LSP cache and local runtime files (keep project.yml)
+/.serena/*
+!/.serena/project.yml

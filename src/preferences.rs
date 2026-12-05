@@ -1,0 +1,837 @@
+//! Per-user preferences, independent of the portable executable location.
+use std::{
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::i18n::Language;
+use crate::ui::dialog::ExportFormat;
+use crate::ui::theme::ChromeStyle;
+
+pub const MAX_RECENT_FILES: usize = 10;
+const VALID_EXPORT_SCALES: [f32; 4] = [1.0, 1.5, 2.0, 3.0];
+const VALID_EXPORT_QUALITIES: [u8; 3] = [60, 75, 90];
+
+/// PDF page font rendering preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FontRendering {
+    /// Default grayscale anti-aliasing (fuller, smoother strokes).
+    #[default]
+    Full,
+    /// LCD subpixel rendering (`FPDF_LCD_TEXT`, crisp Edge/Chrome-like strokes).
+    Sharp,
+}
+
+/// Default mouse wheel action in the reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WheelBehavior {
+    /// Default: scroll the document; hold Ctrl/Cmd + wheel to zoom.
+    #[default]
+    Scroll,
+    /// Zoom at the cursor by default; hold Ctrl/Cmd + wheel to scroll.
+    Zoom,
+}
+
+/// UI highlight / accent color preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccentStyle {
+    /// Default neutral monochrome Folio Flow accent.
+    #[default]
+    Default,
+    /// macOS translucent system blue (`#007AFF` light / `#0A84FF` dark).
+    Blue,
+}
+
+/// Default initial window size when no previous window geometry is saved.
+pub const DEFAULT_WINDOW_WIDTH: f32 = 1360.0;
+pub const DEFAULT_WINDOW_HEIGHT: f32 = 870.0;
+const MIN_SAVED_WINDOW_WIDTH: f32 = 560.0;
+const MIN_SAVED_WINDOW_HEIGHT: f32 = 380.0;
+const MAX_SAVED_WINDOW_WIDTH: f32 = 3840.0;
+const MAX_SAVED_WINDOW_HEIGHT: f32 = 2400.0;
+
+/// Persisted window restore size and maximized state (OS handles window position).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowPreferences {
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+}
+
+impl Default for WindowPreferences {
+    fn default() -> Self {
+        Self {
+            width: DEFAULT_WINDOW_WIDTH,
+            height: DEFAULT_WINDOW_HEIGHT,
+            maximized: false,
+        }
+    }
+}
+
+impl WindowPreferences {
+    pub fn sanitized(mut self) -> Self {
+        if !self.width.is_finite() {
+            self.width = DEFAULT_WINDOW_WIDTH;
+        }
+        if !self.height.is_finite() {
+            self.height = DEFAULT_WINDOW_HEIGHT;
+        }
+        self.width = self
+            .width
+            .round()
+            .clamp(MIN_SAVED_WINDOW_WIDTH, MAX_SAVED_WINDOW_WIDTH);
+        self.height = self
+            .height
+            .round()
+            .clamp(MIN_SAVED_WINDOW_HEIGHT, MAX_SAVED_WINDOW_HEIGHT);
+        self
+    }
+}
+
+/// Persisted hidden / advanced options toggled from About -> Hidden Options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HiddenPreferences {
+    /// Optional UI chrome override (`None` = platform default).
+    pub chrome: Option<ChromeStyle>,
+    pub font_rendering: FontRendering,
+    pub wheel_behavior: WheelBehavior,
+    pub accent: AccentStyle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportPreferences {
+    pub format: ExportFormat,
+    pub jpg_scale: f32,
+    pub jpg_quality: u8,
+    pub png_scale: f32,
+}
+
+impl Default for ExportPreferences {
+    fn default() -> Self {
+        Self {
+            format: ExportFormat::Markdown,
+            jpg_scale: 1.0,
+            jpg_quality: 75,
+            png_scale: 1.0,
+        }
+    }
+}
+
+impl ExportPreferences {
+    pub fn scale_for(self, format: ExportFormat) -> f32 {
+        match format {
+            ExportFormat::Png => self.png_scale,
+            ExportFormat::Jpg | ExportFormat::Markdown | ExportFormat::Pdf => self.jpg_scale,
+        }
+    }
+
+    fn sanitized(mut self) -> Self {
+        if !VALID_EXPORT_SCALES.contains(&self.jpg_scale) {
+            self.jpg_scale = 1.0;
+        }
+        if !VALID_EXPORT_QUALITIES.contains(&self.jpg_quality) {
+            self.jpg_quality = 75;
+        }
+        if !VALID_EXPORT_SCALES.contains(&self.png_scale) {
+            self.png_scale = 1.0;
+        }
+        self
+    }
+}
+
+pub fn directory() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .map(|root| root.join("Folio Flow"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemeMode {
+    Light,
+    #[default]
+    Dark,
+    System,
+}
+
+impl ThemeMode {
+    pub fn from_code(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "light" => Self::Light,
+            "system" => Self::System,
+            _ => Self::Dark,
+        }
+    }
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::System => "system",
+        }
+    }
+}
+
+fn config_path(file: &str) -> io::Result<PathBuf> {
+    directory()
+        .map(|dir| dir.join(file))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No user config directory"))
+}
+
+/// Atomically writes `bytes` to `path` via a sibling temporary file + rename,
+/// ensuring parent directories exist and never leaving a half-written config file.
+fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!(
+        "{}.tmp.{}",
+        path.extension().and_then(|e| e.to_str()).unwrap_or("cfg"),
+        std::process::id()
+    ));
+    std::fs::write(&tmp, bytes)?;
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            let _ = std::fs::remove_file(&tmp);
+            std::fs::write(path, bytes)
+        }
+    }
+}
+
+fn read_bool_flag(file: &str, default_on: bool) -> bool {
+    let Some(raw) = directory().and_then(|dir| std::fs::read_to_string(dir.join(file)).ok()) else {
+        return default_on;
+    };
+    raw.trim() != "off"
+}
+
+fn write_bool_flag(file: &str, value: bool) -> io::Result<()> {
+    let path = config_path(file)?;
+    write_bytes_atomic(&path, if value { b"on" } else { b"off" })
+}
+
+fn read_json_file<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<T>(&raw).ok()
+}
+
+fn write_json_file<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    write_bytes_atomic(path, &bytes)
+}
+
+pub fn load_theme() -> ThemeMode {
+    config_path("theme.txt")
+        .ok()
+        .and_then(|path| read_theme(&path))
+        .unwrap_or_default()
+}
+
+pub fn save_theme(mode: ThemeMode) -> io::Result<()> {
+    write_theme(&config_path("theme.txt")?, mode)
+}
+
+fn read_theme(path: &Path) -> Option<ThemeMode> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|raw| ThemeMode::from_code(&raw))
+}
+
+fn write_theme(path: &Path, mode: ThemeMode) -> io::Result<()> {
+    write_bytes_atomic(path, format!("{}\n", mode.code()).as_bytes())
+}
+
+/// Queries the current OS app theme (`Some(true)` for light, `Some(false)` for
+/// dark) without spawning threads or polling.
+pub fn system_is_light() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+        use windows::core::w;
+
+        let mut value: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        // SAFETY: `value` is a valid stack u32 matching `size` and `RRF_RT_REG_DWORD`.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                w!("AppsUseLightTheme"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&mut value as *mut u32).cast::<c_void>()),
+                Some(&mut size),
+            )
+        };
+        if status.is_ok() {
+            Some(value != 0)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+pub fn load_remember() -> bool {
+    read_bool_flag("remember.txt", true)
+}
+
+pub fn save_remember(remember: bool) -> io::Result<()> {
+    write_bool_flag("remember.txt", remember)
+}
+
+/// Whether double-clicking another document opens it as a tab in an existing
+/// window (`true`, default) or in a new independent window (`false`).
+pub fn load_open_in_tabs() -> bool {
+    read_bool_flag("open-in-tabs.txt", true)
+}
+
+pub fn save_open_in_tabs(open_in_tabs: bool) -> io::Result<()> {
+    write_bool_flag("open-in-tabs.txt", open_in_tabs)
+}
+
+pub fn load_window_preferences() -> WindowPreferences {
+    let Some(raw) =
+        directory().and_then(|dir| std::fs::read_to_string(dir.join("window.json")).ok())
+    else {
+        return WindowPreferences::default();
+    };
+    serde_json::from_str::<WindowPreferences>(&raw)
+        .map(WindowPreferences::sanitized)
+        .unwrap_or_default()
+}
+
+pub fn save_window_preferences(prefs: WindowPreferences) -> io::Result<()> {
+    let path = config_path("window.json")?;
+    let json = serde_json::to_vec(&prefs.sanitized())
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    write_bytes_atomic(&path, &json)
+}
+
+pub fn load_sidebar_width() -> Option<f32> {
+    config_path("sidebar-width.txt")
+        .ok()
+        .and_then(|path| read_sidebar_width(&path))
+}
+
+pub fn save_sidebar_width(width: Option<f32>) -> io::Result<()> {
+    write_sidebar_width(&config_path("sidebar-width.txt")?, width)
+}
+
+fn read_sidebar_width(path: &Path) -> Option<f32> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "default" {
+        return None;
+    }
+    trimmed
+        .parse::<f32>()
+        .ok()
+        .filter(|width| width.is_finite() && *width > 0.0)
+}
+
+fn write_sidebar_width(path: &Path, width: Option<f32>) -> io::Result<()> {
+    let content = match width.filter(|width| width.is_finite() && *width > 0.0) {
+        Some(width) => format!("{width:.1}\n"),
+        None => "default\n".to_string(),
+    };
+    write_bytes_atomic(path, content.as_bytes())
+}
+
+/// Maps a BCP-47 / POSIX locale tag (e.g. `zh-CN`, `zh-Hans`, `zh_TW.UTF-8`,
+/// `en-US`, `ja-JP`) to the app's supported UI language: Chinese for any `zh`
+/// locale, English for everything else.
+#[cfg_attr(windows, allow(dead_code))]
+fn language_from_locale(locale: &str) -> Language {
+    let primary = locale
+        .trim()
+        .split(['-', '_', '.', '@'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if primary == "zh" || primary == "chinese" {
+        Language::Zh
+    } else {
+        Language::En
+    }
+}
+
+/// Queries the active OS display language for first-run initialization.
+fn system_language() -> Language {
+    #[cfg(windows)]
+    {
+        // Win32 `GetUserDefaultUILanguage` returns the active Windows UI LANGID.
+        // Primary language ID `0x04` (`LANG_CHINESE`) covers all Chinese variants
+        // (zh-CN, zh-TW, zh-HK, zh-SG, zh-MO, zh-Hans, zh-Hant).
+        unsafe extern "system" {
+            fn GetUserDefaultUILanguage() -> u16;
+        }
+        const LANG_CHINESE: u16 = 0x04;
+        // SAFETY: `GetUserDefaultUILanguage` takes no pointers and is always safe to call.
+        let lang_id = unsafe { GetUserDefaultUILanguage() };
+        if (lang_id & 0x03FF) == LANG_CHINESE {
+            Language::Zh
+        } else {
+            Language::En
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{CStr, c_char};
+
+        use objc2::msg_send;
+        use objc2::runtime::{AnyClass, AnyObject};
+
+        if let Some(cls) = AnyClass::get(c"NSLocale") {
+            // SAFETY: `preferredLanguages` returns an `NSArray<NSString *>` of BCP-47 tags.
+            unsafe {
+                let langs: *mut AnyObject = msg_send![cls, preferredLanguages];
+                if !langs.is_null() {
+                    let count: usize = msg_send![langs, count];
+                    if count > 0 {
+                        let first: *mut AnyObject = msg_send![langs, objectAtIndex: 0usize];
+                        if !first.is_null() {
+                            let utf8: *const c_char = msg_send![first, UTF8String];
+                            if !utf8.is_null() {
+                                return language_from_locale(
+                                    &CStr::from_ptr(utf8).to_string_lossy(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Language::En
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(value) = std::env::var(key)
+                && !value.trim().is_empty()
+            {
+                return language_from_locale(&value);
+            }
+        }
+        Language::En
+    }
+}
+
+/// Loads the persisted language preference; on first run (when `language.txt`
+/// does not exist yet), detects the OS display language once and saves it so
+/// subsequent OS language changes never override the user's app language.
+fn load_or_init_language_at(path: &Path, detect: impl FnOnce() -> Language) -> Language {
+    if let Some(saved) = read_language(path) {
+        return saved;
+    }
+    let detected = detect();
+    let _ = write_language(path, detected);
+    detected
+}
+
+pub fn load_language() -> Language {
+    config_path("language.txt")
+        .map(|path| load_or_init_language_at(&path, system_language))
+        .unwrap_or_else(|_| system_language())
+}
+
+pub fn save_language(language: Language) -> io::Result<()> {
+    write_language(&config_path("language.txt")?, language)
+}
+
+fn read_language(path: &Path) -> Option<Language> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|raw| Language::from_code(&raw))
+}
+
+fn write_language(path: &Path, language: Language) -> io::Result<()> {
+    write_bytes_atomic(path, format!("{}\n", language.code()).as_bytes())
+}
+
+pub fn load_export_preferences() -> ExportPreferences {
+    config_path("export.json")
+        .ok()
+        .and_then(|path| read_export_preferences(&path))
+        .unwrap_or_default()
+}
+
+pub fn save_export_preferences(prefs: ExportPreferences) -> io::Result<()> {
+    write_export_preferences(&config_path("export.json")?, prefs)
+}
+
+fn read_export_preferences(path: &Path) -> Option<ExportPreferences> {
+    read_json_file::<ExportPreferences>(path).map(ExportPreferences::sanitized)
+}
+
+fn write_export_preferences(path: &Path, prefs: ExportPreferences) -> io::Result<()> {
+    write_json_file(path, &prefs.sanitized())
+}
+
+pub fn load_hidden_preferences() -> HiddenPreferences {
+    config_path("hidden.json")
+        .ok()
+        .and_then(|path| read_hidden_preferences(&path))
+        .unwrap_or_default()
+}
+
+pub fn save_hidden_preferences(prefs: HiddenPreferences) -> io::Result<()> {
+    write_hidden_preferences(&config_path("hidden.json")?, prefs)
+}
+
+fn read_hidden_preferences(path: &Path) -> Option<HiddenPreferences> {
+    read_json_file(path)
+}
+
+fn write_hidden_preferences(path: &Path, prefs: HiddenPreferences) -> io::Result<()> {
+    write_json_file(path, &prefs)
+}
+
+fn clean_recent_path(path: PathBuf) -> PathBuf {
+    let resolved = if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&path))
+            .unwrap_or(path)
+    };
+    let raw = resolved.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else if let Some(verbatim) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(verbatim)
+    } else {
+        resolved
+    }
+}
+
+fn sanitize_recent_files(raw: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for path in raw {
+        if path.as_os_str().is_empty() {
+            continue;
+        }
+        let cleaned = clean_recent_path(path);
+        let key = crate::instance::normalize_document_key(&cleaned);
+        if out
+            .iter()
+            .any(|existing: &PathBuf| crate::instance::normalize_document_key(existing) == key)
+        {
+            continue;
+        }
+        out.push(cleaned);
+        if out.len() >= MAX_RECENT_FILES {
+            break;
+        }
+    }
+    out
+}
+
+pub fn record_recent_file(paths: &mut Vec<PathBuf>, path: PathBuf) -> bool {
+    if path.as_os_str().is_empty() {
+        return false;
+    }
+    let cleaned = clean_recent_path(path);
+    let key = crate::instance::normalize_document_key(&cleaned);
+    if paths
+        .first()
+        .is_some_and(|first| crate::instance::normalize_document_key(first) == key)
+    {
+        return false;
+    }
+    paths.retain(|existing| crate::instance::normalize_document_key(existing) != key);
+    paths.insert(0, cleaned);
+    paths.truncate(MAX_RECENT_FILES);
+    true
+}
+
+pub fn remove_recent_file(paths: &mut Vec<PathBuf>, path: &Path) -> bool {
+    let key = crate::instance::normalize_document_key(path);
+    let before = paths.len();
+    paths.retain(|existing| crate::instance::normalize_document_key(existing) != key);
+    paths.len() != before
+}
+
+/// Builds concise menu labels for recent documents, appending the parent folder
+/// name only when multiple entries share the same file name.
+pub fn recent_display_labels(paths: &[PathBuf]) -> Vec<String> {
+    let names: Vec<String> = paths
+        .iter()
+        .map(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned())
+        })
+        .collect();
+
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for name in &names {
+        *counts.entry(name.to_lowercase()).or_insert(0) += 1;
+    }
+
+    paths
+        .iter()
+        .zip(names)
+        .map(|(path, name)| {
+            if counts.get(&name.to_lowercase()).copied().unwrap_or(0) > 1
+                && let Some(parent) = path
+                    .parent()
+                    .and_then(Path::file_name)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .filter(|p| !p.is_empty())
+            {
+                format!("{name} ({parent})")
+            } else {
+                name
+            }
+        })
+        .collect()
+}
+
+pub fn load_recent_files() -> Vec<PathBuf> {
+    config_path("recent.json")
+        .ok()
+        .map(|path| read_recent_files(&path))
+        .unwrap_or_default()
+}
+
+pub fn save_recent_files(paths: &[PathBuf]) -> io::Result<()> {
+    write_recent_files(&config_path("recent.json")?, paths)
+}
+
+fn read_recent_files(path: &Path) -> Vec<PathBuf> {
+    read_json_file::<Vec<PathBuf>>(path)
+        .map(sanitize_recent_files)
+        .unwrap_or_default()
+}
+
+fn write_recent_files(path: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    let cleaned = sanitize_recent_files(paths.to_vec());
+    write_json_file(path, &cleaned)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::i18n::Language;
+    use crate::ui::dialog::ExportFormat;
+
+    #[test]
+    fn theme_survives_reopening_and_can_be_replaced() {
+        let root = std::env::temp_dir().join(format!("folio-theme-{}", std::process::id()));
+        let path = root.join("theme.txt");
+        super::write_theme(&path, super::ThemeMode::Light).unwrap();
+        assert_eq!(super::read_theme(&path), Some(super::ThemeMode::Light));
+        super::write_theme(&path, super::ThemeMode::System).unwrap();
+        assert_eq!(super::read_theme(&path), Some(super::ThemeMode::System));
+        super::write_theme(&path, super::ThemeMode::Dark).unwrap();
+        assert_eq!(super::read_theme(&path), Some(super::ThemeMode::Dark));
+        std::fs::write(&path, "unexpected\n").unwrap();
+        assert_eq!(super::read_theme(&path), Some(super::ThemeMode::Dark));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sidebar_width_roundtrips_and_resets() {
+        let root = std::env::temp_dir().join(format!("folio-sidebar-width-{}", std::process::id()));
+        let path = root.join("sidebar-width.txt");
+        super::write_sidebar_width(&path, Some(340.5)).unwrap();
+        assert_eq!(super::read_sidebar_width(&path), Some(340.5));
+        super::write_sidebar_width(&path, None).unwrap();
+        assert_eq!(super::read_sidebar_width(&path), None);
+        std::fs::write(&path, "NaN\n").unwrap();
+        assert_eq!(super::read_sidebar_width(&path), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn language_roundtrips_and_defaults_safely() {
+        let root = std::env::temp_dir().join(format!("folio-language-{}", std::process::id()));
+        let path = root.join("language.txt");
+        assert_eq!(super::read_language(&path), None);
+        super::write_language(&path, Language::En).unwrap();
+        assert_eq!(super::read_language(&path), Some(Language::En));
+        super::write_language(&path, Language::Zh).unwrap();
+        assert_eq!(super::read_language(&path), Some(Language::Zh));
+        std::fs::write(&path, "unexpected\n").unwrap();
+        assert_eq!(super::read_language(&path), Some(Language::Zh));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn locale_tag_maps_chinese_to_zh_and_others_to_en() {
+        for zh in ["zh", "zh-CN", "zh-Hans", "zh-TW", "zh_HK.UTF-8", "ZH-SG"] {
+            assert_eq!(super::language_from_locale(zh), Language::Zh, "{zh}");
+        }
+        for other in ["en", "en-US", "ja-JP", "de-DE", "fr_FR.UTF-8", ""] {
+            assert_eq!(super::language_from_locale(other), Language::En, "{other}");
+        }
+    }
+
+    #[test]
+    fn first_run_language_detects_once_and_persists() {
+        let root =
+            std::env::temp_dir().join(format!("folio-language-first-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let path = root.join("language.txt");
+
+        // First run on a non-Chinese OS selects English and persists it.
+        assert_eq!(
+            super::load_or_init_language_at(&path, || Language::En),
+            Language::En
+        );
+        assert_eq!(super::read_language(&path), Some(Language::En));
+
+        // Subsequent runs ignore OS language changes (detector is never even called).
+        assert_eq!(
+            super::load_or_init_language_at(&path, || {
+                panic!("OS language must not be queried after first run")
+            }),
+            Language::En
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn export_preferences_roundtrip_and_sanitize_invalid_values() {
+        let root = std::env::temp_dir().join(format!("folio-export-prefs-{}", std::process::id()));
+        let path = root.join("export.json");
+        assert_eq!(super::read_export_preferences(&path), None);
+
+        let prefs = super::ExportPreferences {
+            format: ExportFormat::Png,
+            jpg_scale: 2.0,
+            jpg_quality: 90,
+            png_scale: 3.0,
+        };
+        super::write_export_preferences(&path, prefs).unwrap();
+        assert_eq!(super::read_export_preferences(&path), Some(prefs));
+
+        std::fs::write(
+            &path,
+            r#"{"format":"jpg","jpg_scale":9.0,"jpg_quality":42,"png_scale":-1.0}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            super::read_export_preferences(&path),
+            Some(super::ExportPreferences {
+                format: ExportFormat::Jpg,
+                jpg_scale: 1.0,
+                jpg_quality: 75,
+                png_scale: 1.0,
+            })
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recent_files_deduplicate_cap_and_roundtrip() {
+        let root = std::env::temp_dir().join(format!("folio-recent-{}", std::process::id()));
+        let path = root.join("recent.json");
+        assert!(super::read_recent_files(&path).is_empty());
+
+        let mut list = Vec::new();
+        for index in 0..(super::MAX_RECENT_FILES + 3) {
+            let file = root.join(format!("doc-{index}.pdf"));
+            assert!(super::record_recent_file(&mut list, file));
+        }
+        assert_eq!(list.len(), super::MAX_RECENT_FILES);
+        assert_eq!(
+            list[0],
+            root.join(format!("doc-{}.pdf", super::MAX_RECENT_FILES + 2))
+        );
+
+        // Recording the already-most-recent file is a no-op; older files move to front.
+        let newest = list[0].clone();
+        assert!(!super::record_recent_file(&mut list, newest));
+        let promoted = list[3].clone();
+        assert!(super::record_recent_file(&mut list, promoted.clone()));
+        assert_eq!(list[0], promoted);
+        assert_eq!(list.len(), super::MAX_RECENT_FILES);
+
+        super::write_recent_files(&path, &list).unwrap();
+        assert_eq!(super::read_recent_files(&path), list);
+
+        assert!(super::remove_recent_file(&mut list, &promoted));
+        assert_eq!(list.len(), super::MAX_RECENT_FILES - 1);
+        assert!(!super::remove_recent_file(&mut list, &promoted));
+
+        std::fs::write(&path, "not valid json").unwrap();
+        assert!(super::read_recent_files(&path).is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recent_display_labels_disambiguate_duplicate_names() {
+        let paths = vec![
+            std::path::PathBuf::from("/work/alpha/report.pdf"),
+            std::path::PathBuf::from("/work/beta/report.pdf"),
+            std::path::PathBuf::from("/work/gamma/slides.pdf"),
+        ];
+        assert_eq!(
+            super::recent_display_labels(&paths),
+            vec![
+                "report.pdf (alpha)".to_string(),
+                "report.pdf (beta)".to_string(),
+                "slides.pdf".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn window_preferences_sanitize_and_roundtrip() {
+        let defaults = super::WindowPreferences::default();
+        let bad = super::WindowPreferences {
+            width: f32::NAN,
+            height: f32::INFINITY,
+            maximized: true,
+        }
+        .sanitized();
+        assert_eq!(bad.width, defaults.width);
+        assert_eq!(bad.height, defaults.height);
+        assert!(bad.maximized);
+
+        let tiny = super::WindowPreferences {
+            width: 100.0,
+            height: 80.0,
+            maximized: false,
+        }
+        .sanitized();
+        assert_eq!(tiny.width, super::MIN_SAVED_WINDOW_WIDTH);
+        assert_eq!(tiny.height, super::MIN_SAVED_WINDOW_HEIGHT);
+
+        let root = std::env::temp_dir().join(format!("folio-window-prefs-{}", std::process::id()));
+        let path = root.join("window.json");
+        let saved = super::WindowPreferences {
+            width: 1440.0,
+            height: 920.0,
+            maximized: true,
+        };
+        super::write_json_file(&path, &saved).unwrap();
+        let loaded = super::read_json_file::<super::WindowPreferences>(&path)
+            .map(super::WindowPreferences::sanitized)
+            .unwrap();
+        assert_eq!(loaded, saved);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
