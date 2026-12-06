@@ -464,6 +464,11 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
         }
         ContextMenu::ViewerPage { window_at } => {
             const WIDTH: f32 = 196.0;
+            let rule = || {
+                container(space().height(1))
+                    .width(Fill)
+                    .style(move |_| theme::rule(palette))
+            };
             let items = column![
                 row_action(
                     lang.pick("适合宽度", "Fit Width"),
@@ -477,6 +482,13 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                     Some(Action::FitPage),
                     palette,
                 ),
+                rule(),
+                row_action(
+                    lang.pick("页面加宽…", "Widen Pages…"),
+                    "",
+                    Some(Action::ExpandPages),
+                    palette,
+                ),
             ]
             .spacing(2)
             .width(WIDTH);
@@ -484,7 +496,7 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                 .padding(6)
                 .style(move |_| theme::popover(palette))
                 .into();
-            (*window_at, WIDTH + 12.0, 76.0, card)
+            (*window_at, WIDTH + 12.0, 114.0, card)
         }
     };
 

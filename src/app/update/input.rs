@@ -643,6 +643,11 @@ impl App {
                 self.animate_viewer_transition(|viewer| viewer.set_fit(ui::viewer::Fit::Page));
                 Task::none()
             }
+            (ContextMenu::ViewerPage { .. }, Action::ExpandPages) => {
+                let page = self.current_page();
+                self.open_expand_for_slots(vec![page]);
+                Task::none()
+            }
             _ => Task::none(),
         }
     }

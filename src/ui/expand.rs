@@ -599,12 +599,16 @@ impl Widget<Message, iced::Theme, iced::Renderer> for ExpandOverlay {
         let origin = bounds.position();
         let p = self.page_rect;
         let exp = self.expanded_bounds();
-        let accent = self.palette.accent;
+        let accent = if self.palette.is_dark {
+            theme::SYSTEM_BLUE_DARK
+        } else {
+            theme::SYSTEM_BLUE_LIGHT
+        };
 
         let to_win =
             |r: Rectangle| Rectangle::new(Point::new(origin.x + r.x, origin.y + r.y), r.size());
 
-        let margin_fill = Color { a: 0.22, ..accent };
+        let margin_fill = Color { a: 0.16, ..accent };
 
         // Paint only the newly added margin strip(s) outside the original page.
         let mut strips = Vec::new();
@@ -645,6 +649,8 @@ impl Widget<Message, iced::Theme, iced::Renderer> for ExpandOverlay {
         }
 
         // Dashed outline of the expanded target canvas + draggable edge pill.
+        // Translate the canvas geometry into the widget's window origin so it
+        // aligns pixel-for-pixel with `to_win(strip)` and the PDF page.
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let border_path = canvas::Path::rectangle(exp.position(), exp.size());
         frame.stroke(
@@ -659,7 +665,9 @@ impl Widget<Message, iced::Theme, iced::Renderer> for ExpandOverlay {
                 ..canvas::Stroke::default()
             },
         );
-        renderer.draw_geometry(frame.into_geometry());
+        renderer.with_translation(iced::Vector::new(origin.x, origin.y), |renderer| {
+            renderer.draw_geometry(frame.into_geometry());
+        });
 
         // Interactive outer edge drag handle pill.
         let handle = self.handle_rect();

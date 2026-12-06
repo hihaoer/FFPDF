@@ -3139,20 +3139,20 @@ fn internal_link_jump_supports_back_forward_shortcuts_and_capsule() {
             size,
             app.view(),
         );
-        // Capsule is right-aligned with the top-right toolbar (`right = edge`,
-        // `bottom = edge`, width 74, height 40).
+        // Vertical capsule is right-aligned with the top-right toolbar (`right = edge`,
+        // `bottom = edge`, width 40, height 74): Back (up arrow) on top, Forward (down arrow) below.
         let edge = theme::edge_for(app.chrome_style, size.width);
-        let back_x = size.width - edge - 74.0 + 6.0 + 15.0;
-        let forward_x = back_x + 32.0;
-        let capsule_y = size.height - edge - 20.0;
+        let capsule_x = size.width - edge - 20.0;
+        let back_y = size.height - edge - 74.0 + 6.0 + 15.0;
+        let forward_y = back_y + 32.0;
         let press =
             iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left));
         let release = iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
             iced::mouse::Button::Left,
         ));
-        ui.point_at(Point::new(forward_x, capsule_y));
+        ui.point_at(Point::new(capsule_x, forward_y));
         ui.simulate([press.clone(), release.clone()]);
-        ui.point_at(Point::new(back_x, capsule_y));
+        ui.point_at(Point::new(capsule_x, back_y));
         ui.simulate([press, release]);
         let messages: Vec<_> = ui.into_messages().collect();
         assert!(
@@ -5625,22 +5625,23 @@ fn outline_inserts_by_page_and_vertical_top_renames_and_reorders_freely() {
 }
 
 #[test]
-fn margin_note_card_translation_moves_leader_control_points_together() {
+fn margin_note_card_translation_remaps_leader_control_points_elastically_without_offpage_whip() {
     use crate::annotation::geometry::NormPoint;
     use crate::annotation::model::{AnchorSide, Annotation, AnnotationId, AnnotationStyle, Shape};
 
-    let orig_quad = (NormPoint::new(0.10, 0.20), NormPoint::new(0.45, 0.23));
-    let orig_cp = NormPoint::new(0.60, 0.28);
+    let orig_quad = (NormPoint::new(0.20, 0.48), NormPoint::new(0.50, 0.52));
+    // Control point midway between highlight right (0.50) and card left (0.72), slightly arched upward.
+    let orig_cp = NormPoint::new(0.61, 0.45);
     let ann = Annotation {
         id: AnnotationId(88),
         shape: Shape::MarginNote {
             quads: vec![orig_quad],
-            box_a: NormPoint::new(0.72, 0.20),
-            box_b: NormPoint::new(0.95, 0.34),
+            box_a: NormPoint::new(0.72, 0.44),
+            box_b: NormPoint::new(0.95, 0.56),
             content: "批注内容".into(),
             control_points: vec![orig_cp],
-            highlight_side: AnchorSide::Right,
-            box_side: AnchorSide::Left,
+            highlight_side: AnchorSide::Auto,
+            box_side: AnchorSide::Auto,
         },
         style: AnnotationStyle::default_margin_note(),
         rotation: 0.0,
@@ -5650,28 +5651,46 @@ fn margin_note_card_translation_moves_leader_control_points_together() {
         iced::Rectangle::new(Point::ORIGIN, Size::new(500.0, 500.0)),
         Size::new(500.0, 500.0),
     );
-    let moved = ann.translated(tf, 0.05, 0.12);
-    match moved.shape {
+    // Drag card far left across the text into the left margin (dx = -0.68 -> card x=[0.04, 0.27]).
+    // With chord remapping, the control point MUST stay naturally between highlight & card, NEVER off-page (< 0).
+    let moved_left = ann.translated(tf, -0.68, 0.0);
+    match moved_left.shape {
         Shape::MarginNote {
             quads,
             box_a,
             control_points,
             ..
         } => {
-            // Source text highlight stays anchored while card and leader control points move together.
             assert_eq!(quads, vec![orig_quad]);
-            assert!((box_a.x - 0.77).abs() < 1e-5);
-            assert!((box_a.y - 0.32).abs() < 1e-5);
+            assert!((box_a.x - 0.04).abs() < 1e-4);
             assert_eq!(control_points.len(), 1);
-            assert!((control_points[0].x - 0.65).abs() < 1e-5);
-            assert!((control_points[0].y - 0.40).abs() < 1e-5);
+            assert!(
+                control_points[0].x >= 0.10 && control_points[0].x <= 0.35,
+                "control point should stay smoothly between highlight and card, got {:?}",
+                control_points[0]
+            );
+            assert!(
+                control_points[0].y < 0.50,
+                "upward arc orientation should remain consistent, got {:?}",
+                control_points[0]
+            );
+        }
+        other => panic!("expected MarginNote, got {other:?}"),
+    }
+
+    // Drag card downward (dy = +0.20): control point moves partway down cleanly along the diagonal.
+    let moved_down = ann.translated(tf, 0.0, 0.20);
+    match moved_down.shape {
+        Shape::MarginNote { control_points, .. } => {
+            assert_eq!(control_points.len(), 1);
+            assert!(control_points[0].y > orig_cp.y && control_points[0].y < 0.65);
         }
         other => panic!("expected MarginNote, got {other:?}"),
     }
 }
 
 #[test]
-fn viewer_blank_context_menu_offers_fit_width_and_fit_page() {
+fn viewer_blank_context_menu_offers_fit_width_fit_page_and_expand() {
     let (mut app, _) = App::boot(Options::default());
     app.open(fixture_path());
     settle(&mut app, |a| a.document().is_some());
@@ -5699,6 +5718,15 @@ fn viewer_blank_context_menu_offers_fit_width_and_fit_page() {
         ui::context_menu::Action::FitWidth,
     ));
     assert_eq!(app.tab.viewer.fit(), ui::viewer::Fit::Width);
+
+    let _ = app.update(Message::Viewer(ui::viewer::Interaction::ContextMenu {
+        at: Point::new(120.0, 120.0),
+        window_at: Point::new(220.0, 220.0),
+    }));
+    let _ = app.update(Message::ContextMenuAction(
+        ui::context_menu::Action::ExpandPages,
+    ));
+    assert!(app.tab.expand.is_some());
 }
 
 #[test]

@@ -1568,8 +1568,10 @@ impl Annotation {
                 height: *height,
                 png: png.clone(),
             },
-            // Interactive translation moves the comment card AND its manual
-            // leader control points together while source `quads` stay anchored.
+            // Interactive translation moves the comment card while source `quads`
+            // stay anchored and manual leader control points remap elastically
+            // along the chord between the highlight anchor and the moved card
+            // (matching the natural behavior of an un-anchored leader line).
             Shape::MarginNote {
                 quads,
                 box_a,
@@ -1578,15 +1580,27 @@ impl Annotation {
                 control_points,
                 highlight_side,
                 box_side,
-            } => Shape::MarginNote {
-                quads: quads.clone(),
-                box_a: map(*box_a),
-                box_b: map(*box_b),
-                content: content.clone(),
-                control_points: control_points.iter().map(|p| map(*p)).collect(),
-                highlight_side: *highlight_side,
-                box_side: *box_side,
-            },
+            } => {
+                let new_box_a = map(*box_a);
+                let new_box_b = map(*box_b);
+                let remapped_cps = remap_margin_note_control_points(
+                    quads,
+                    (*box_a, *box_b),
+                    (new_box_a, new_box_b),
+                    control_points,
+                    *highlight_side,
+                    *box_side,
+                );
+                Shape::MarginNote {
+                    quads: quads.clone(),
+                    box_a: new_box_a,
+                    box_b: new_box_b,
+                    content: content.clone(),
+                    control_points: remapped_cps,
+                    highlight_side: *highlight_side,
+                    box_side: *box_side,
+                }
+            }
         };
         Self {
             id: self.id,
@@ -2045,6 +2059,129 @@ impl Annotation {
             rotation: new_rotation,
         }
     }
+}
+
+/// Remaps a margin note's manual leader control points elastically in the local
+/// chord frame `(highlight_anchor -> card_anchor)` when the card moves, so the
+/// curved leader tracks naturally in all directions (including dragging across
+/// the highlighted text to the left margin) without ever whipping off-page.
+fn remap_margin_note_control_points(
+    quads: &[(NormPoint, NormPoint)],
+    old_box: (NormPoint, NormPoint),
+    new_box: (NormPoint, NormPoint),
+    control_points: &[NormPoint],
+    highlight_side: AnchorSide,
+    box_side: AnchorSide,
+) -> Vec<NormPoint> {
+    if control_points.is_empty() {
+        return Vec::new();
+    }
+
+    let mut hx0 = f32::INFINITY;
+    let mut hy0 = f32::INFINITY;
+    let mut hx1 = f32::NEG_INFINITY;
+    let mut hy1 = f32::NEG_INFINITY;
+    for &(a, b) in quads {
+        hx0 = hx0.min(a.x.min(b.x));
+        hy0 = hy0.min(a.y.min(b.y));
+        hx1 = hx1.max(a.x.max(b.x));
+        hy1 = hy1.max(a.y.max(b.y));
+    }
+    if !hx0.is_finite() {
+        let dx = new_box.0.x - old_box.0.x;
+        let dy = new_box.0.y - old_box.0.y;
+        return control_points
+            .iter()
+            .map(|p| NormPoint::new(p.x + dx, p.y + dy))
+            .collect();
+    }
+    let h_rect = (hx0, hy0, hx1, hy1);
+    let h_cx = (hx0 + hx1) * 0.5;
+    let h_cy = (hy0 + hy1) * 0.5;
+
+    let norm_anchor = |rect: (f32, f32, f32, f32), side: AnchorSide| -> (f32, f32) {
+        let cx = (rect.0 + rect.2) * 0.5;
+        let cy = (rect.1 + rect.3) * 0.5;
+        match side {
+            AnchorSide::Left => (rect.0, cy),
+            AnchorSide::Right | AnchorSide::Auto => (rect.2, cy),
+            AnchorSide::Top => (cx, rect.1),
+            AnchorSide::Bottom => (cx, rect.3),
+        }
+    };
+
+    let endpoints_for = |box_pair: (NormPoint, NormPoint)| -> ((f32, f32), (f32, f32)) {
+        let b_rect = (
+            box_pair.0.x.min(box_pair.1.x),
+            box_pair.0.y.min(box_pair.1.y),
+            box_pair.0.x.max(box_pair.1.x),
+            box_pair.0.y.max(box_pair.1.y),
+        );
+        let b_cx = (b_rect.0 + b_rect.2) * 0.5;
+        let b_cy = (b_rect.1 + b_rect.3) * 0.5;
+        let card_on_right = b_cx >= h_cx;
+        let s = match highlight_side {
+            AnchorSide::Auto => {
+                if card_on_right {
+                    (h_rect.2, h_cy)
+                } else {
+                    (h_rect.0, h_cy)
+                }
+            }
+            explicit => norm_anchor(h_rect, explicit),
+        };
+        let e = match box_side {
+            AnchorSide::Auto => {
+                let attach_y = b_cy.clamp(b_rect.1, b_rect.3);
+                if card_on_right {
+                    (b_rect.0, attach_y)
+                } else {
+                    (b_rect.2, attach_y)
+                }
+            }
+            explicit => norm_anchor(b_rect, explicit),
+        };
+        (s, e)
+    };
+
+    let (s0, e0) = endpoints_for(old_box);
+    let (s1, e1) = endpoints_for(new_box);
+    let v0 = (e0.0 - s0.0, e0.1 - s0.1);
+    let v1 = (e1.0 - s1.0, e1.1 - s1.1);
+    let len0 = v0.0.hypot(v0.1);
+    let len1 = v1.0.hypot(v1.1);
+
+    let count = control_points.len();
+    control_points
+        .iter()
+        .enumerate()
+        .map(|(idx, cp)| {
+            if len0 < 1e-4 {
+                let t = (idx + 1) as f32 / (count + 1) as f32;
+                return NormPoint::new(s1.0 + v1.0 * t, s1.1 + v1.1 * t);
+            }
+            let t0 = (v0.0 / len0, v0.1 / len0);
+            let n0 = (-t0.1, t0.0);
+            let rel = (cp.x - s0.0, cp.y - s0.1);
+            let u = ((rel.0 * t0.0 + rel.1 * t0.1) / len0).clamp(0.05, 0.95);
+            let h = rel.0 * n0.0 + rel.1 * n0.1;
+
+            if len1 < 1e-4 {
+                return NormPoint::new(s1.0 + v1.0 * u, s1.1 + v1.1 * u);
+            }
+            let t1 = (v1.0 / len1, v1.1 / len1);
+            let mut n1 = (-t1.1, t1.0);
+            // Keep arc orientation consistent vertically when flipping sides across text.
+            if n0.1 * n1.1 < 0.0 || (n0.1.abs() < 1e-4 && n0.0 * n1.0 < 0.0) {
+                n1 = (-n1.0, -n1.1);
+            }
+            let h_new = h * (len1 / len0).clamp(0.0, 1.0);
+            NormPoint::new(
+                s1.0 + t1.0 * (u * len1) + n1.0 * h_new,
+                s1.1 + t1.1 * (u * len1) + n1.1 * h_new,
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]

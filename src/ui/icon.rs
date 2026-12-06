@@ -53,6 +53,8 @@ icons! {
     ChevronDown => "chevron-down",
     ArrowLeft => "arrow-left",
     ArrowRight => "arrow-right",
+    ArrowUp => "arrow-up",
+    ArrowDown => "arrow-down",
     FitWidth => "move-horizontal",
     FitPage => "move-vertical",
     Document => "file-text",
@@ -377,20 +379,21 @@ mod tests {
         };
 
         assert_eq!((*width, *height), (128, 128));
-        // Outer corner is transparent, interior has both ceramic white card and charcoal mark.
+        // Outer corner is transparent, interior has snow-white ceramic card, soft blush page,
+        // and coral-crimson "FF" PDF mark.
         assert_eq!(pixels[3], 0);
         let has_light_card = pixels
             .as_chunks::<4>()
             .0
             .iter()
-            .any(|p| p[3] == 255 && p[0] > 230 && p[1] > 230 && p[2] > 230);
-        let has_dark_mark = pixels
+            .any(|p| p[3] == 255 && p[0] > 240 && p[1] > 230 && p[2] > 230);
+        let has_crimson_mark = pixels
             .as_chunks::<4>()
             .0
             .iter()
-            .any(|p| p[3] == 255 && p[0] < 70 && p[1] < 70 && p[2] < 80);
+            .any(|p| p[3] == 255 && p[0] > 180 && p[1] < 70 && p[2] < 95);
         assert!(has_light_card);
-        assert!(has_dark_mark);
+        assert!(has_crimson_mark);
         assert_eq!(
             raster_app_icon(128).map(|again| again.id()),
             Some(handle.id())

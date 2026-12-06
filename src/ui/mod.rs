@@ -972,7 +972,7 @@ pub(crate) fn hint<'a>(
         .into()
 }
 
-/// Adaptive bottom-right floating capsule for Back / Forward jump history.
+/// Adaptive bottom-right floating vertical capsule for Back / Forward jump history.
 fn navigation_capsule(app: &App) -> Element<'_, Message> {
     let palette = app.palette;
     let lang = app.language;
@@ -982,26 +982,26 @@ fn navigation_capsule(app: &App) -> Element<'_, Message> {
     let capsule = surface::glass(
         surface::SurfaceKind::Capsule,
         palette,
-        row![
+        column![
             navigation_tool(
                 app,
                 ToolbarControl::NavBack,
-                Icon::ArrowLeft,
+                Icon::ArrowUp,
                 lang.navigate_back_hint(back_page),
                 back_page.is_some().then_some(Message::NavigateBack),
             ),
             navigation_tool(
                 app,
                 ToolbarControl::NavForward,
-                Icon::ArrowRight,
+                Icon::ArrowDown,
                 lang.navigate_forward_hint(forward_page),
                 forward_page.is_some().then_some(Message::NavigateForward),
             ),
         ]
         .spacing(2)
-        .align_y(Center),
+        .align_x(Center),
     )
-    .padding([5, 6]);
+    .padding([6, 5]);
 
     mouse_area(capsule)
         .on_press(Message::DialogIgnore)
