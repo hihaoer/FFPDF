@@ -528,27 +528,12 @@ fn draw_selection_overlay_local(
                 frame.stroke(&rounded_rect_path(rect, radius), outline_stroke);
             }
         }
-        Shape::Text { kind, .. } => {
+        Shape::Text { .. } => {
+            let _ = allow_point_text_box;
             let bounds = ann.visual_bounds(tf, page_points);
-            match kind {
-                TextKind::Area { .. } => {
-                    draw_eight_handle_box(frame, bounds, tf, outline_stroke);
-                }
-                TextKind::Point if allow_point_text_box => {
-                    draw_eight_handle_box(frame, bounds, tf, outline_stroke);
-                }
-                TextKind::Point => {
-                    let tl = tf.vis_to_screen(VisPoint::new(bounds.x0, bounds.y0));
-                    let br = tf.vis_to_screen(VisPoint::new(bounds.x1, bounds.y1));
-                    let pad = 2.0;
-                    let padded_tl = Point::new(tl.x - pad, tl.y - pad);
-                    let padded_size = Size::new(
-                        (br.x - tl.x).max(10.0) + pad * 2.0,
-                        (br.y - tl.y).max(10.0) + pad * 2.0,
-                    );
-                    frame.stroke(&Path::rectangle(padded_tl, padded_size), outline_stroke);
-                }
-            }
+            // Always expose all 8 surrounding resize handles (PowerPoint-style)
+            // so both clicked and dragged text boxes can be widened/tallened freely.
+            draw_eight_handle_box(frame, bounds, tf, outline_stroke);
             // VectorCraft `typewidget.rs`: hollow circle for Point Type, filled blue for Area Type.
             if let Some((widget_vis, is_area)) = type_widget_info(ann, tf, page_points) {
                 let edge_mid = tf.vis_to_screen(VisPoint::new(bounds.x1, bounds.center().y));
@@ -1152,7 +1137,7 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
                             frame,
                             &layout,
                             tl,
-                            Some(size.height),
+                            None,
                             style.font_family,
                             super::rich_text::RichPalette::from_ink(stroke_color),
                         );
@@ -1167,9 +1152,6 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
                         style.font_family,
                     );
                     for para in paragraphs {
-                        if para.y_offset >= size.height {
-                            break;
-                        }
                         if para.text.is_empty() {
                             continue;
                         }

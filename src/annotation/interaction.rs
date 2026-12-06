@@ -17,7 +17,6 @@ use super::hit_test::hit_annotation;
 use super::model::{
     AnchorSide, Annotation, AnnotationId, AnnotationStyle, PageSourceId, Shape, TextKind,
     margin_note_card_layout, margin_note_highlight_handles, margin_note_leader_geometry,
-    measure_text_px_with_font,
 };
 use super::tool::ToolId;
 
@@ -172,7 +171,7 @@ pub fn live_bubble_edit_rect(
 
     let (tl, body_size) = match edit.kind {
         TextKind::Point => {
-            let raw_sz = measure_text_px_with_font(
+            let raw_sz = super::model::measure_plain_text_px_with_font(
                 &raw_text,
                 font_px,
                 f32::INFINITY,
@@ -180,7 +179,7 @@ pub fn live_bubble_edit_rect(
                 1.4,
                 edit.style.font_family,
             );
-            let inner_w = (raw_sz.width + font_px * 1.4).max(120.0);
+            let inner_w = (raw_sz.width + font_px * 1.6).max(132.0);
             let inner_h = raw_sz.height.max(m.row_h);
             let sz = Size::new(inner_w + m.pad_x * 2.0, inner_h + m.pad_y * 2.0);
             let tl = if let Some(tip) = pinned_tip {
@@ -194,9 +193,9 @@ pub fn live_bubble_edit_rect(
             let p0 = view.paper_norm_to_screen(edit.anchor);
             let p1 = view.paper_norm_to_screen(end);
             let tl = Point::new(p0.x.min(p1.x), p0.y.min(p1.y));
-            let box_w = (p1.x - p0.x).abs().max(m.font_px * 4.0 + m.pad_x * 2.0);
-            let inner_w = (box_w - m.pad_x * 2.0).max(m.font_px * 3.0);
-            let raw_sz = measure_text_px_with_font(
+            let box_w = (p1.x - p0.x).abs().max(m.font_px * 6.0 + m.pad_x * 2.0);
+            let inner_w = (box_w - m.pad_x * 2.0).max(m.font_px * 4.0);
+            let raw_sz = super::model::measure_plain_text_px_with_font(
                 &raw_text,
                 font_px,
                 inner_w,
@@ -206,7 +205,7 @@ pub fn live_bubble_edit_rect(
             );
             let box_h = (p1.y - p0.y)
                 .abs()
-                .max(raw_sz.height + m.pad_y * 2.0)
+                .max(raw_sz.height + m.pad_y * 2.0 + font_px * 0.4)
                 .max(m.row_h + m.pad_y * 2.0);
             (tl, Size::new(box_w, box_h))
         }
@@ -227,7 +226,7 @@ pub fn live_margin_note_edit_layout(
     let paper = view.paper_frame();
     let raw_text = edit.content.text();
     let (card_paper, text_paper, m) =
-        super::model::margin_note_card_layout(*box_a, *box_b, &raw_text, edit.style, paper);
+        super::model::margin_note_card_layout_for_edit(*box_a, *box_b, &raw_text, edit.style, paper);
     let tl = view.paper_screen_to_screen(card_paper.position());
     let br = view.paper_screen_to_screen(Point::new(
         card_paper.x + card_paper.width,
@@ -598,26 +597,30 @@ pub fn hit_selection_handle(
             // 5. Comment card 8-point resize box handles.
             bbox::hit_handle(bounds, local_point, tol).map(SelectionHandle::Box)
         }
+        Shape::Text { .. } => {
+            let hit = bbox::hit_handle(bounds, local_point, tol);
+            if let Some(h) = hit {
+                // On very compact text boxes (e.g. a single glyph or `$\sqrt{2}$`),
+                // keep the interior core draggable for moving while still allowing
+                // crisp handle grabs along and outside the 8 edge/corner anchors.
+                let inner_tol = (bounds.width().min(bounds.height()) * 0.32).min(tol);
+                let inside = bounds.contains(local_point);
+                if !allow_point_text_box && inside && local_point.distance(h.pos(bounds)) > inner_tol
+                {
+                    None
+                } else {
+                    Some(SelectionHandle::Box(h))
+                }
+            } else {
+                None
+            }
+        }
         Shape::Rect { .. }
         | Shape::Ellipse { .. }
         | Shape::Freehand { .. }
         | Shape::Bubble { .. }
-        | Shape::Image { .. }
-        | Shape::Text {
-            kind: TextKind::Area { .. },
-            ..
-        } => bbox::hit_handle(bounds, local_point, tol).map(SelectionHandle::Box),
-        Shape::Text {
-            kind: TextKind::Point,
-            ..
-        } if allow_point_text_box => {
-            bbox::hit_handle(bounds, local_point, tol).map(SelectionHandle::Box)
-        }
-        Shape::Highlight { .. }
-        | Shape::Text {
-            kind: TextKind::Point,
-            ..
-        } => None,
+        | Shape::Image { .. } => bbox::hit_handle(bounds, local_point, tol).map(SelectionHandle::Box),
+        Shape::Highlight { .. } => None,
     };
     if direct.is_some() {
         return direct;

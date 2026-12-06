@@ -1758,13 +1758,6 @@ fn build_vector_appearance_stream(
                         allow_bubble_pills: false,
                     },
                 );
-                let clip_h = match *kind {
-                    TextKind::Point => None,
-                    TextKind::Area { end } => {
-                        let p1 = pt_tf.norm_to_screen(end);
-                        Some((p1.y - p0.y).abs().max(font_pt * style.line_height))
-                    }
-                };
                 let ink = Color::from_rgba(r, g, b, op);
                 stream.push_str("/Tx BMC\n");
                 emit_rich_layout_to_pdf_stream(
@@ -1772,7 +1765,7 @@ fn build_vector_appearance_stream(
                     &mut ext_gstates,
                     &layout,
                     origin,
-                    clip_h,
+                    None,
                     super::rich_text::RichPalette::from_ink(ink),
                     basis,
                     rot_info,

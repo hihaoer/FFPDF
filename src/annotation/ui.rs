@@ -23,7 +23,7 @@ use super::color::{self, ColorTarget, rgba_to_color, rgba_with_opacity};
 use super::interaction::TextEditTarget;
 use super::model::{
     EndpointStyle, FontChoice, LayerAction, RectBorderStyle, StrokePattern, available_font_choices,
-    measure_text_px_with_font,
+    measure_plain_text_px_with_font,
 };
 use super::paths;
 use super::state::{AnnotationMessage, AnnotationState};
@@ -92,30 +92,90 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
         )
     };
 
-    let (editor_width, editor_height, wrapping) = match area_size {
-        Some(box_size) => (
-            box_size.width.max(font_px) + pad * 2.0,
-            Length::Fixed(box_size.height.max(font_px * 1.4) + pad * 2.0),
-            if is_bubble && matches!(edit.kind, super::model::TextKind::Point) {
+    let raw_text = edit.content.text();
+    let edit_line_h = if is_bubble || is_margin_note {
+        1.4
+    } else {
+        edit.style.line_height.max(1.0)
+    };
+    let (editor_width, editor_height_px, wrapping) = match area_size {
+        Some(box_size) => {
+            let max_avail_w = (size.width - pos.x - 12.0).max(120.0);
+            // Guarantee enough width when double-clicking short rendered LaTeX/Markdown
+            // (e.g. `$\sqrt{2}$`) whose source is wider than its rendered glyph box.
+            let min_edit_w = if is_bubble || is_margin_note {
+                font_px * 3.0
+            } else {
+                (font_px * 8.0).min(max_avail_w)
+            };
+            let w = box_size.width.max(min_edit_w).min(max_avail_w);
+            let wrap_mode = if is_bubble && matches!(edit.kind, super::model::TextKind::Point) {
                 text::Wrapping::None
             } else {
                 text::Wrapping::WordOrGlyph
-            },
-        ),
-        None => {
-            let measured = measure_text_px_with_font(
-                &edit.content.text(),
+            };
+            let raw_measured = measure_plain_text_px_with_font(
+                &raw_text,
                 font_px,
-                f32::INFINITY,
-                edit.style.line_height,
-                edit.style.paragraph_spacing,
+                if matches!(wrap_mode, text::Wrapping::None) {
+                    f32::INFINITY
+                } else {
+                    w
+                },
+                edit_line_h,
+                edit_line_h,
                 edit.style.font_family,
             );
-            let max_w = (size.width - pos.x - 16.0).max(96.0);
-            let inner_w = (measured.width + font_px * 1.5).clamp(96.0, max_w);
-            (inner_w + pad * 2.0, Length::Shrink, text::Wrapping::None)
+            let h = box_size
+                .height
+                .max(raw_measured.height + font_px * 0.65)
+                .max(font_px * edit_line_h + 4.0);
+            (w + pad * 2.0, h + pad * 2.0, wrap_mode)
+        }
+        None => {
+            // Measure RAW source text (never folded Markdown/LaTeX!) so editing
+            // `$\sqrt{2} $` or Markdown always shows the full source cleanly,
+            // and automatically wraps once reaching the viewport's right margin.
+            let max_w = (size.width - pos.x - 16.0).max(120.0);
+            let single_line = measure_plain_text_px_with_font(
+                &raw_text,
+                font_px,
+                f32::INFINITY,
+                edit_line_h,
+                edit_line_h,
+                edit.style.font_family,
+            );
+            let needs_wrap = single_line.width + font_px * 2.0 > max_w;
+            let inner_w = if needs_wrap {
+                max_w
+            } else {
+                (single_line.width + font_px * 2.2).clamp(120.0, max_w)
+            };
+            let wrapped = if needs_wrap {
+                measure_plain_text_px_with_font(
+                    &raw_text,
+                    font_px,
+                    inner_w,
+                    edit_line_h,
+                    edit_line_h,
+                    edit.style.font_family,
+                )
+            } else {
+                single_line
+            };
+            let inner_h = (wrapped.height + font_px * 0.55).max(font_px * edit_line_h + 4.0);
+            (
+                inner_w + pad * 2.0,
+                inner_h + pad * 2.0,
+                if needs_wrap {
+                    text::Wrapping::WordOrGlyph
+                } else {
+                    text::Wrapping::None
+                },
+            )
         }
     };
+    let editor_height = Length::Fixed(editor_height_px);
 
     let left = (pos.x - pad).clamp(4.0, (size.width - editor_width - 4.0).max(4.0));
     let top = (pos.y - pad).clamp(4.0, (size.height - font_px * 1.5 - 8.0).max(4.0));
@@ -197,14 +257,10 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
     const BAR_H: f32 = 34.0;
     const BAR_GAP: f32 = 8.0;
     let bar_left = left.clamp(8.0, (size.width - BAR_W - 8.0).max(8.0));
-    let est_editor_h = match area_size {
-        Some(box_size) => box_size.height.max(font_px * 1.4) + pad * 2.0,
-        None => font_px * line_height + pad * 2.0 + 8.0,
-    };
     let bar_top = if top >= BAR_H + BAR_GAP + 52.0 {
         top - BAR_H - BAR_GAP
     } else {
-        (top + est_editor_h + BAR_GAP).min((size.height - BAR_H - 8.0).max(8.0))
+        (top + editor_height_px + BAR_GAP).min((size.height - BAR_H - 8.0).max(8.0))
     };
 
     let format_bar = inline_text_format_bar(palette, lang, edit.style.font_family, edit.style.font_size);

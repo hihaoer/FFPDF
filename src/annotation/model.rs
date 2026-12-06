@@ -758,6 +758,30 @@ pub fn margin_note_card_layout(
     style: AnnotationStyle,
     tf: PaperFrame,
 ) -> (iced::Rectangle, iced::Rectangle, MarginNoteMetrics) {
+    margin_note_card_layout_inner(box_a, box_b, content, style, tf, false)
+}
+
+/// Computes `(card_rect, text_rect, metrics)` while inline-editing raw Markdown/LaTeX
+/// source inside a [`Shape::MarginNote`], guaranteeing the card expands to fit the
+/// full raw source height without clipping.
+pub fn margin_note_card_layout_for_edit(
+    box_a: NormPoint,
+    box_b: NormPoint,
+    content: &str,
+    style: AnnotationStyle,
+    tf: PaperFrame,
+) -> (iced::Rectangle, iced::Rectangle, MarginNoteMetrics) {
+    margin_note_card_layout_inner(box_a, box_b, content, style, tf, true)
+}
+
+fn margin_note_card_layout_inner(
+    box_a: NormPoint,
+    box_b: NormPoint,
+    content: &str,
+    style: AnnotationStyle,
+    tf: PaperFrame,
+    plain_source: bool,
+) -> (iced::Rectangle, iced::Rectangle, MarginNoteMetrics) {
     let font_px = tf.stroke_px(style.font_size).max(6.0);
     let m = MarginNoteMetrics::for_font(font_px);
     let p0 = tf.norm_to_screen(box_a);
@@ -766,14 +790,34 @@ pub fn margin_note_card_layout(
     let min_w = m.font_px * 5.0 + m.pad_x * 2.0 + m.accent_bar;
     let card_w = (p1.x - p0.x).abs().max(min_w);
     let inner_w = (card_w - m.pad_x * 2.0 - m.accent_bar).max(m.font_px * 3.0);
-    let measured = measure_text_px_with_font(
-        content,
-        m.font_px,
-        inner_w,
-        m.line_height,
-        style.paragraph_spacing,
-        style.font_family,
-    );
+    let measured = if plain_source {
+        let plain = measure_plain_text_px_with_font(
+            content,
+            m.font_px,
+            inner_w,
+            1.4,
+            1.4,
+            style.font_family,
+        );
+        let rich = measure_text_px_with_font(
+            content,
+            m.font_px,
+            inner_w,
+            m.line_height,
+            style.paragraph_spacing,
+            style.font_family,
+        );
+        Size::new(plain.width.max(rich.width), plain.height.max(rich.height))
+    } else {
+        measure_text_px_with_font(
+            content,
+            m.font_px,
+            inner_w,
+            m.line_height,
+            style.paragraph_spacing,
+            style.font_family,
+        )
+    };
     let min_h = (m.font_px * m.line_height * 2.0) + m.pad_y * 2.0;
     let card_h = (p1.y - p0.y)
         .abs()
@@ -1035,6 +1079,28 @@ pub fn measure_text_px(
     )
 }
 
+/// Measures raw plain-text source dimensions without Markdown/LaTeX folding.
+/// Always used by inline `text_editor` overlays so raw formulas and Markdown
+/// syntax never clip while being edited.
+pub fn measure_plain_text_px_with_font(
+    content: &str,
+    font_px: f32,
+    max_width: f32,
+    line_height: f32,
+    paragraph_spacing: f32,
+    font_family: FontChoice,
+) -> Size {
+    layout_text_paragraphs_with_font(
+        content,
+        font_px,
+        max_width,
+        line_height,
+        paragraph_spacing,
+        font_family,
+    )
+    .1
+}
+
 pub fn measure_text_px_with_font(
     content: &str,
     font_px: f32,
@@ -1212,7 +1278,19 @@ impl Annotation {
                 content,
             } => match *kind {
                 TextKind::Area { end } => {
-                    VisRect::from_points(tf.norm_to_vis(*anchor), tf.norm_to_vis(end))
+                    let raw = VisRect::from_points(tf.norm_to_vis(*anchor), tf.norm_to_vis(end));
+                    let font_px = tf.stroke_px(self.style.font_size).max(1.0);
+                    let w_px = (raw.width() * tf.px_per_unit()).max(font_px);
+                    let measured = measure_text_px_with_font(
+                        content,
+                        font_px,
+                        w_px,
+                        self.style.line_height,
+                        self.style.paragraph_spacing,
+                        self.style.font_family,
+                    );
+                    let eff_h = raw.height().max(tf.px_to_vis(measured.height));
+                    VisRect::new(raw.x0, raw.y0, raw.x1, raw.y0 + eff_h)
                 }
                 TextKind::Point => {
                     let tl = tf.norm_to_vis(*anchor);

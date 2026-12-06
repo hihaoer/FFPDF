@@ -1269,11 +1269,41 @@ impl AnnotationState {
         let raw = edit.content.text().replace("\r\n", "\n");
         let is_blank = raw.trim().is_empty();
         let build_shape = |content: String| match edit.target {
-            TextEditTarget::Text => Shape::Text {
-                anchor: edit.anchor,
-                kind: edit.kind,
-                content,
-            },
+            TextEditTarget::Text => {
+                // If a clicked Point text receives a long paragraph wider than the
+                // remaining page width, automatically promote it to a PowerPoint-style
+                // wrapping Area text box so it wraps cleanly inside the page.
+                let kind = match edit.kind {
+                    TextKind::Point => {
+                        let avail_norm = (0.96 - edit.anchor.x).clamp(0.24, 0.88);
+                        let avail_pt = avail_norm * 595.0;
+                        let single_w = super::model::measure_text_px_with_font(
+                            &content,
+                            edit.style.font_size.max(8.0),
+                            f32::INFINITY,
+                            edit.style.line_height,
+                            edit.style.paragraph_spacing,
+                            edit.style.font_family,
+                        )
+                        .width;
+                        if single_w > avail_pt {
+                            let end_x = (edit.anchor.x + avail_norm).min(0.98);
+                            let end_y = (edit.anchor.y + 0.06).min(0.98);
+                            TextKind::Area {
+                                end: NormPoint::new(end_x, end_y),
+                            }
+                        } else {
+                            TextKind::Point
+                        }
+                    }
+                    other => other,
+                };
+                Shape::Text {
+                    anchor: edit.anchor,
+                    kind,
+                    content,
+                }
+            }
             TextEditTarget::Bubble {
                 tail,
                 pinned_tip,

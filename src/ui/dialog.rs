@@ -501,64 +501,7 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
             .align_y(Center),
         )
         .push(rule(p))
-        .push(highlight_colors_section(app))
-        .push(rule(p))
-        .push(
-            row![
-                column![
-                    text(lang.pick("批注自动加宽页面", "Margin note auto-widen")).size(13),
-                    note(
-                        lang.pick(
-                            "默认仅空白页首次加宽右侧，已有元素则直接叠放；也可关闭自动加宽，手动拖出页边再加宽",
-                            "Auto-widen once on pristine pages (never again once elements exist), or never auto-widen until dragged past the edge",
-                        ),
-                        p,
-                    )
-                ]
-                .spacing(4)
-                .width(Fill),
-                container(segment(
-                    vec![
-                        choice(
-                            lang.pick("首次加宽", "First time"),
-                            app.hidden.margin_note_expand_mode
-                                == crate::preferences::MarginNoteExpandMode::FirstTimeAuto,
-                            true,
-                            if app.hidden.margin_note_expand_mode
-                                == crate::preferences::MarginNoteExpandMode::FirstTimeAuto
-                            {
-                                Message::DialogIgnore
-                            } else {
-                                Message::SetMarginNoteExpandMode(
-                                    crate::preferences::MarginNoteExpandMode::FirstTimeAuto,
-                                )
-                            },
-                            p,
-                        ),
-                        choice(
-                            lang.pick("不加宽", "Never"),
-                            app.hidden.margin_note_expand_mode
-                                == crate::preferences::MarginNoteExpandMode::NeverAuto,
-                            true,
-                            if app.hidden.margin_note_expand_mode
-                                == crate::preferences::MarginNoteExpandMode::NeverAuto
-                            {
-                                Message::DialogIgnore
-                            } else {
-                                Message::SetMarginNoteExpandMode(
-                                    crate::preferences::MarginNoteExpandMode::NeverAuto,
-                                )
-                            },
-                            p,
-                        ),
-                    ],
-                    p,
-                ))
-                .width(168)
-            ]
-            .spacing(12)
-            .align_y(Center),
-        );
+        .push(highlight_colors_section(app));
     if cfg!(windows) && app.chrome_style == theme::ChromeStyle::Windows {
         content = content.push(rule(p)).push(
             row![
@@ -581,6 +524,22 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
         );
     }
     content
+        .push(rule(p))
+        .push(bleed_horizontal(
+            ABOUT_ROW_BLEED,
+            button(
+                row![
+                    text(lang.pick("隐藏选项", "Hidden options")).size(13),
+                    space().width(Fill),
+                    super::icon::Icon::ChevronRight.view(16.0, p.muted)
+                ]
+                .align_y(Center),
+            )
+            .width(Fill)
+            .padding([8.0, ABOUT_ROW_BLEED])
+            .on_press(Message::ShowHiddenOptions)
+            .style(move |_, status| theme::ghost_button(p, status, false)),
+        ))
         .push(rule(p))
         .push(bleed_horizontal(
             ABOUT_ROW_BLEED,
@@ -765,21 +724,6 @@ fn view_about<'a>(app: &'a App, content: Column<'a, Message>) -> Column<'a, Mess
         .push(rule(p))
         .push(
             row![
-                button(text(lang.pick("隐藏选项", "Hidden options")).size(12))
-                    .padding([4, 6])
-                    .on_press(Message::ShowHiddenOptions)
-                    .style(move |_, status| {
-                        let mut style = theme::ghost_button(p, status, false);
-                        style.text_color = if matches!(
-                            status,
-                            button::Status::Hovered | button::Status::Pressed
-                        ) {
-                            p.text
-                        } else {
-                            p.faint
-                        };
-                        style
-                    }),
                 space().width(Fill),
                 secondary_button(
                     p,
@@ -792,7 +736,7 @@ fn view_about<'a>(app: &'a App, content: Column<'a, Message>) -> Column<'a, Mess
 }
 
 fn view_hidden_options<'a>(app: &'a App, content: Column<'a, Message>) -> Column<'a, Message> {
-    use crate::preferences::{AccentStyle, FontRendering, WheelBehavior};
+    use crate::preferences::{AccentStyle, FontRendering, MarginNoteExpandMode, WheelBehavior};
     let p = app.palette;
     let lang = app.language;
 
@@ -884,6 +828,34 @@ fn view_hidden_options<'a>(app: &'a App, content: Column<'a, Message>) -> Column
         p,
     );
 
+    let margin_expand_mode_choice = |label: &'static str, mode: MarginNoteExpandMode| {
+        let active = app.hidden.margin_note_expand_mode == mode;
+        choice(
+            label,
+            active,
+            true,
+            if active {
+                Message::DialogIgnore
+            } else {
+                Message::SetMarginNoteExpandMode(mode)
+            },
+            p,
+        )
+    };
+    let margin_expand_mode_options = segment(
+        vec![
+            margin_expand_mode_choice(
+                lang.pick("首次加宽", "First time"),
+                MarginNoteExpandMode::FirstTimeAuto,
+            ),
+            margin_expand_mode_choice(
+                lang.pick("不加宽", "Never"),
+                MarginNoteExpandMode::NeverAuto,
+            ),
+        ],
+        p,
+    );
+
     let margin_expand_choice = |label: &'static str, expand_all: bool| {
         let active = app.hidden.margin_note_expand_all == expand_all;
         choice(
@@ -910,8 +882,8 @@ fn view_hidden_options<'a>(app: &'a App, content: Column<'a, Message>) -> Column
         .push(
             secondary_button(
                 p,
-                lang.pick("‹ 返回关于", "‹ Back to About"),
-                Message::ShowAbout,
+                lang.pick("‹ 返回设置", "‹ Back to Settings"),
+                Message::ShowSettings,
             )
             .padding(0),
         )
@@ -990,6 +962,26 @@ fn view_hidden_options<'a>(app: &'a App, content: Column<'a, Message>) -> Column
                 .spacing(4)
                 .width(Fill),
                 container(accent_options).width(140)
+            ]
+            .spacing(12)
+            .align_y(Center),
+        )
+        .push(rule(p))
+        .push(
+            row![
+                column![
+                    text(lang.pick("批注自动加宽页面", "Margin note auto-widen")).size(13),
+                    note(
+                        lang.pick(
+                            "默认仅空白页首次加宽右侧，已有元素则直接叠放；也可关闭自动加宽，手动拖出页边再加宽",
+                            "Auto-widen once on pristine pages (never again once elements exist), or never auto-widen until dragged past the edge",
+                        ),
+                        p,
+                    )
+                ]
+                .spacing(4)
+                .width(Fill),
+                container(margin_expand_mode_options).width(168)
             ]
             .spacing(12)
             .align_y(Center),
@@ -2626,7 +2618,7 @@ mod tests {
             chrome: Some(theme::ChromeStyle::Windows),
             ..Options::default()
         });
-        let _ = app.update(Message::ShowAbout);
+        let _ = app.update(Message::ShowSettings);
         app.dialog_motion = Tween::new(1.0);
         {
             let mut ui = iced_test::Simulator::with_size(
@@ -2634,7 +2626,6 @@ mod tests {
                 size,
                 super::super::view_at(&app, size),
             );
-            assert!(ui.find("基于开源项目 Folio").is_err());
             ui.click("隐藏选项").unwrap();
             let messages: Vec<_> = ui.into_messages().collect();
             assert!(
@@ -2657,6 +2648,7 @@ mod tests {
             ui.click("锐利").unwrap();
             ui.click("缩放").unwrap();
             ui.click("透蓝").unwrap();
+            ui.click("不加宽").unwrap();
             let messages: Vec<_> = ui.into_messages().collect();
             assert!(
                 messages
@@ -2678,6 +2670,12 @@ mod tests {
                     .iter()
                     .any(|m| matches!(m, Message::SetAccentStyle(AccentStyle::Blue)))
             );
+            assert!(messages.iter().any(|m| matches!(
+                m,
+                Message::SetMarginNoteExpandMode(
+                    crate::preferences::MarginNoteExpandMode::NeverAuto
+                )
+            )));
         }
 
         let _ = app.update(Message::SetChromeStyle(theme::ChromeStyle::MacOs));

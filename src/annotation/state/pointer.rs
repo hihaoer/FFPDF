@@ -476,20 +476,31 @@ impl AnnotationState {
                 SelectionHandle::Box(h) => {
                     let orig_bounds = selected_ann.visual_bounds(paper, paper.page_points);
                     let mut scale_base = selected_ann.clone();
-                    // In Select mode, dragging a resize handle on an Auto bubble upgrades it
-                    // to a fixed-width wrapping bubble. In Scale mode, keep `TextKind::Point`
-                    // so the auto-fit bubble scales uniformly with its font size.
-                    if !scale_properties
-                        && let Shape::Bubble {
-                            anchor,
-                            kind: kind @ TextKind::Point,
-                            ..
-                        } = &mut scale_base.shape
-                    {
-                        *anchor = paper.vis_to_norm(VisPoint::new(orig_bounds.x0, orig_bounds.y0));
-                        *kind = TextKind::Area {
-                            end: paper.vis_to_norm(VisPoint::new(orig_bounds.x1, orig_bounds.y1)),
-                        };
+                    // In Select/Text mode, dragging any of the 8 surrounding handles on a
+                    // Point text or Auto bubble seamlessly upgrades it to a fixed-width
+                    // auto-wrapping box (PowerPoint-style). In Scale mode, keep `TextKind::Point`
+                    // so font size scales proportionally.
+                    if !scale_properties {
+                        match &mut scale_base.shape {
+                            Shape::Bubble {
+                                anchor,
+                                kind: kind @ TextKind::Point,
+                                ..
+                            }
+                            | Shape::Text {
+                                anchor,
+                                kind: kind @ TextKind::Point,
+                                ..
+                            } => {
+                                *anchor =
+                                    paper.vis_to_norm(VisPoint::new(orig_bounds.x0, orig_bounds.y0));
+                                *kind = TextKind::Area {
+                                    end: paper
+                                        .vis_to_norm(VisPoint::new(orig_bounds.x1, orig_bounds.y1)),
+                                };
+                            }
+                            _ => {}
+                        }
                     }
                     Some(ActiveDrag::ResizeBox {
                         source: hit.source,

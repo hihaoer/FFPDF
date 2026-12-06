@@ -792,13 +792,12 @@ fn draw_single_annotation(
                                 allow_bubble_pills: false,
                             },
                         );
-                        let clip = Rectangle::new(Point::new(tl.x - ox, tl.y - oy), size);
                         draw_rich_layout_to_pixmap(
                             pixmap,
                             swash_cache,
                             &layout,
                             tl,
-                            Some(clip),
+                            None,
                             style.font_family,
                             super::rich_text::RichPalette::from_ink(stroke_color),
                             xform,
@@ -807,7 +806,7 @@ fn draw_single_annotation(
                         );
                         return;
                     }
-                    let (paragraphs, _) = layout_text_paragraphs_with_font(
+                    let (paragraphs, measured_sz) = layout_text_paragraphs_with_font(
                         content,
                         font_px,
                         size.width,
@@ -815,7 +814,8 @@ fn draw_single_annotation(
                         style.paragraph_spacing,
                         style.font_family,
                     );
-                    let clip = Rectangle::new(Point::new(tl.x - ox, tl.y - oy), size);
+                    let eff_size = Size::new(size.width, size.height.max(measured_sz.height));
+                    let clip = Rectangle::new(Point::new(tl.x - ox, tl.y - oy), eff_size);
                     for para in paragraphs {
                         if para.text.is_empty() {
                             continue;

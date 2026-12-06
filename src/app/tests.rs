@@ -6227,3 +6227,104 @@ fn markdown_and_latex_rasterize_across_text_margin_note_and_bubble() {
         "rasterizing Markdown + LaTeX annotations must paint visible pixels"
     );
 }
+
+#[test]
+fn latex_raw_source_edit_measurement_and_ppt_style_text_box_wrap_height_linkage() {
+    use crate::annotation::geometry::{NormPoint, PaperFrame, VisPoint};
+    use crate::annotation::interaction::{SelectionHandle, hit_selection_handle};
+    use crate::annotation::model::{
+        Annotation, AnnotationId, AnnotationStyle, FontChoice, Shape, TextKind,
+        measure_plain_text_px_with_font, measure_text_px_with_font,
+    };
+
+    // 1. Raw source width of `$\sqrt{2} $` must exceed its folded rich-text render width
+    //    so double-clicking into edit mode never clips raw LaTeX/Markdown source.
+    let latex = "$\\sqrt{2} $";
+    let raw_sz = measure_plain_text_px_with_font(
+        latex,
+        18.0,
+        f32::INFINITY,
+        1.5,
+        1.5,
+        FontChoice::DEFAULT,
+    );
+    let rich_sz = measure_text_px_with_font(
+        latex,
+        18.0,
+        f32::INFINITY,
+        1.5,
+        1.5,
+        FontChoice::DEFAULT,
+    );
+    assert!(
+        raw_sz.width > rich_sz.width * 1.4,
+        "raw source width ({}) must be much wider than folded rich width ({})",
+        raw_sz.width,
+        rich_sz.width
+    );
+
+    // 2. Point text exposes all 8 surrounding resize handles even in normal Select mode.
+    let tf = PaperFrame::identity(
+        Rectangle::new(Point::ORIGIN, Size::new(600.0, 800.0)),
+        Size::new(600.0, 800.0),
+    );
+    let point_ann = Annotation {
+        id: AnnotationId(301),
+        shape: Shape::Text {
+            anchor: NormPoint::new(0.15, 0.20),
+            kind: TextKind::Point,
+            content: latex.to_string(),
+        },
+        style: AnnotationStyle::default_text(),
+        rotation: 0.0,
+    };
+    let pb = point_ann.visual_bounds(tf, tf.page_points);
+    let right_mid = VisPoint::new(pb.x1, pb.center().y);
+    assert!(
+        matches!(
+            hit_selection_handle(&point_ann, right_mid, tf, tf.page_points, false),
+            Some(SelectionHandle::Box(_))
+        ),
+        "clicked Point text must expose surrounding 8 handles in normal Select mode"
+    );
+
+    // 3. Area text box height automatically expands for wrapped lines and contracts when widened (PPT-style).
+    let long_paragraph = "这是一段用于测试自动换行与文本框宽高联动效果的长段落文字，当文本框较窄时会自动折成多行并撑高框体，拉宽文本框后行数减少高度随之联动收拢。";
+    let narrow_ann = Annotation {
+        id: AnnotationId(302),
+        shape: Shape::Text {
+            anchor: NormPoint::new(0.10, 0.20),
+            kind: TextKind::Area {
+                end: NormPoint::new(0.32, 0.24),
+            },
+            content: long_paragraph.to_string(),
+        },
+        style: AnnotationStyle::default_text(),
+        rotation: 0.0,
+    };
+    let wide_ann = Annotation {
+        id: AnnotationId(303),
+        shape: Shape::Text {
+            anchor: NormPoint::new(0.10, 0.20),
+            kind: TextKind::Area {
+                end: NormPoint::new(0.85, 0.24),
+            },
+            content: long_paragraph.to_string(),
+        },
+        style: AnnotationStyle::default_text(),
+        rotation: 0.0,
+    };
+    let narrow_b = narrow_ann.visual_bounds(tf, tf.page_points);
+    let wide_b = wide_ann.visual_bounds(tf, tf.page_points);
+    assert!(
+        narrow_b.height() > 0.06,
+        "narrow area text box must auto-grow height to fit wrapped lines: {:?}",
+        narrow_b
+    );
+    assert!(
+        narrow_b.height() > wide_b.height() * 1.4,
+        "widening area text box must reflow into fewer lines and reduce linked height: narrow={} vs wide={}",
+        narrow_b.height(),
+        wide_b.height()
+    );
+}
