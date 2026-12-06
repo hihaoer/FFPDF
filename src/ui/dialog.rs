@@ -690,9 +690,248 @@ fn highlight_colors_section<'a>(app: &'a App) -> Element<'a, Message> {
 }
 
 fn view_about<'a>(app: &'a App, content: Column<'a, Message>) -> Column<'a, Message> {
+    use crate::update_check::{MIT_LICENSE_TEXT, RELEASES_PAGE, UpdateCheckState};
+
     let p = app.palette;
     let lang = app.language;
-    content
+
+    let license_toggle_label = if app.about_license_expanded {
+        lang.pick("收起协议全文 ▴", "Hide License ▴")
+    } else {
+        lang.pick("查看 MIT 协议全文 ▾", "View MIT License ▾")
+    };
+    let mut license_col = column![
+        row![
+            text(lang.pick("开源许可（MIT License）", "Open-Source License (MIT)"))
+                .size(12.5)
+                .font(super::strong())
+                .color(p.text),
+            space().width(Fill),
+            button(
+                text(license_toggle_label)
+                    .size(11.0)
+                    .color(p.accent),
+            )
+            .padding([2, 6])
+            .on_press(Message::ToggleAboutLicense)
+            .style(move |_, status| theme::ghost_button(p, status, false)),
+        ]
+        .align_y(Center),
+        note(
+            lang.pick(
+                "FFPDF 采用 MIT License 开源协议发布。本项目基于开源软件 Folio Flow（Copyright © 2026 Francisco Crespo, MIT License）二次开发构建，完整保留上游版权及许可声明。",
+                "FFPDF is released under the MIT License. Built on the open-source Folio Flow project (Copyright © 2026 Francisco Crespo, MIT License), preserving all upstream copyright and license notices.",
+            ),
+            p,
+        ),
+        note(
+            lang.pick(
+                "主要开源组件：PDFium (Apache-2.0 / BSD-3-Clause) · Iced (MIT) · lopdf (MIT) · resvg (MPL-2.0)",
+                "Core open-source libraries: PDFium (Apache-2.0 / BSD-3-Clause) · Iced (MIT) · lopdf (MIT) · resvg (MPL-2.0)",
+            ),
+            p,
+        ),
+    ]
+    .spacing(6)
+    .width(Fill);
+
+    if app.about_license_expanded {
+        license_col = license_col.push(
+            container(
+                scrollable(
+                    text(MIT_LICENSE_TEXT)
+                        .size(10.5)
+                        .line_height(1.45)
+                        .color(p.muted),
+                )
+                .height(Length::Fixed(132.0)),
+            )
+            .width(Fill)
+            .padding([8, 10])
+            .style(move |_| container::Style {
+                background: Some(p.surface.into()),
+                border: iced::Border {
+                    color: p.border,
+                    width: 1.0,
+                    radius: p.radii().control.into(),
+                },
+                ..Default::default()
+            }),
+        );
+    }
+
+    let license_card = container(license_col)
+        .width(Fill)
+        .padding([10, 12])
+        .style(move |_| container::Style {
+            background: Some(p.raised.into()),
+            border: iced::Border {
+                color: p.border,
+                width: 1.0,
+                radius: p.radii().control.into(),
+            },
+            ..Default::default()
+        });
+
+    let update_banner: Option<Element<'a, Message>> = match &app.update_check {
+        UpdateCheckState::Idle => None,
+        UpdateCheckState::Checking => Some(
+            container(
+                text(lang.pick(
+                    "正在查询 GitHub Releases 最新版本…",
+                    "Checking GitHub Releases for updates…",
+                ))
+                .size(12.0)
+                .color(p.muted),
+            )
+            .width(Fill)
+            .padding([8, 12])
+            .style(move |_| container::Style {
+                background: Some(p.raised.into()),
+                border: iced::Border {
+                    color: p.border,
+                    width: 1.0,
+                    radius: p.radii().control.into(),
+                },
+                ..Default::default()
+            })
+            .into(),
+        ),
+        UpdateCheckState::UpToDate { current } => Some(
+            container(
+                text(match lang {
+                    Language::Zh => format!("✓ 当前已是最新版本 (v{current})"),
+                    Language::En => format!("✓ You are up to date (v{current})"),
+                })
+                .size(12.0)
+                .color(Color::from_rgb(0.11, 0.56, 0.30)),
+            )
+            .width(Fill)
+            .padding([8, 12])
+            .style(move |_| container::Style {
+                background: Some(Color::from_rgba(0.16, 0.72, 0.38, 0.12).into()),
+                border: iced::Border {
+                    color: Color::from_rgba(0.16, 0.72, 0.38, 0.42),
+                    width: 1.0,
+                    radius: p.radii().control.into(),
+                },
+                ..Default::default()
+            })
+            .into(),
+        ),
+        UpdateCheckState::Available {
+            latest_version,
+            release_url,
+            download_url,
+            asset_name,
+        } => {
+            let dl_url = download_url
+                .clone()
+                .unwrap_or_else(|| release_url.clone());
+            let dl_label = match asset_name {
+                Some(name) => match lang {
+                    Language::Zh => format!("下载 {name} ↗"),
+                    Language::En => format!("Download {name} ↗"),
+                },
+                None => lang.pick("前往下载 ↗", "Download ↗").to_string(),
+            };
+            Some(
+                container(
+                    column![
+                        text(match lang {
+                            Language::Zh => format!("发现新版本 v{latest_version}"),
+                            Language::En => format!("New version v{latest_version} available"),
+                        })
+                        .size(12.5)
+                        .font(super::strong())
+                        .color(p.accent),
+                        row![
+                            button(
+                                text(dl_label)
+                                    .size(11.5)
+                                    .font(super::strong())
+                                    .color(p.on_accent),
+                            )
+                            .padding([6, 12])
+                            .on_press(Message::OpenExternalUrl(dl_url))
+                            .style(move |_, status| theme::primary_button(p, status)),
+                            secondary_button(
+                                p,
+                                lang.pick("打开发布页 ↗", "View Release ↗"),
+                                Message::OpenExternalUrl(release_url.clone()),
+                            ),
+                        ]
+                        .spacing(8)
+                        .align_y(Center),
+                    ]
+                    .spacing(8),
+                )
+                .width(Fill)
+                .padding([10, 12])
+                .style(move |_| container::Style {
+                    background: Some(Color::from_rgba(0.08, 0.48, 0.96, 0.10).into()),
+                    border: iced::Border {
+                        color: Color::from_rgba(0.08, 0.48, 0.96, 0.40),
+                        width: 1.0,
+                        radius: p.radii().control.into(),
+                    },
+                    ..Default::default()
+                })
+                .into(),
+            )
+        }
+        UpdateCheckState::Failed(err) => Some(
+            container(
+                row![
+                    text(err)
+                        .size(11.5)
+                        .line_height(1.45)
+                        .color(Color::from_rgb(0.84, 0.22, 0.20))
+                        .width(Fill),
+                    secondary_button(
+                        p,
+                        lang.pick("打开发布页 ↗", "Releases ↗"),
+                        Message::OpenExternalUrl(RELEASES_PAGE.to_string()),
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Center),
+            )
+            .width(Fill)
+            .padding([8, 12])
+            .style(move |_| container::Style {
+                background: Some(Color::from_rgba(0.88, 0.24, 0.22, 0.08).into()),
+                border: iced::Border {
+                    color: Color::from_rgba(0.88, 0.24, 0.22, 0.35),
+                    width: 1.0,
+                    radius: p.radii().control.into(),
+                },
+                ..Default::default()
+            })
+            .into(),
+        ),
+    };
+
+    let checking = matches!(app.update_check, UpdateCheckState::Checking);
+    let check_btn = if checking {
+        Element::from(
+            button(
+                text(lang.pick("正在检查…", "Checking…"))
+                    .size(12)
+                    .color(p.muted),
+            )
+            .padding([7, 14])
+            .style(move |_, status| theme::ghost_button(p, status, false)),
+        )
+    } else {
+        super::tactile::press_bounce(secondary_button(
+            p,
+            lang.pick("检查更新", "Check for Updates"),
+            Message::CheckUpdates,
+        ))
+    };
+
+    let mut out = content
         .push(
             secondary_button(
                 p,
@@ -704,53 +943,49 @@ fn view_about<'a>(app: &'a App, content: Column<'a, Message>) -> Column<'a, Mess
         .push(
             container(
                 column![
-                    super::icon::app_icon(68.0),
-                    text("FFPDF").size(23),
+                    super::icon::app_icon(64.0),
+                    text("FFPDF").size(22).font(super::strong()),
                     text(lang.version(env!("FOLIO_DISPLAY_VERSION")))
                         .size(12)
                         .color(p.faint)
                         .width(Fill)
                         .align_x(Center),
                     text(lang.pick(
-                        "轻盈高效的 PDF 阅读器与编辑工具箱。\n基于开源项目 Folio Flow 构建的新一代 PDF 阅读、批注与整理工具。",
-                        "A lightweight, capable PDF reader and editor toolbox.\nA new project built on the open-source Folio Flow for reading, annotating, and organizing PDFs.",
+                        "轻盈高效的 PDF 阅读器与编辑工具箱，基于开源项目 Folio Flow 构建。",
+                        "A lightweight, fast PDF reader and editor toolbox built on Folio Flow.",
                     ))
-                    .size(13)
+                    .size(12.5)
                     .color(p.muted)
                     .align_x(Center),
                     row![
                         secondary_button(
                             p,
-                            lang.pick("上游 Folio Flow ↗", "Upstream Folio Flow ↗"),
+                            lang.pick("项目主页 ↗", "Project Home ↗"),
                             Message::OpenProject(false),
                         ),
                         secondary_button(
                             p,
-                            lang.pick("更新说明 ↗", "Release Notes ↗"),
+                            lang.pick("发布与更新 ↗", "Releases ↗"),
                             Message::OpenProject(true),
                         )
                     ]
                     .spacing(8)
                 ]
-                .spacing(16)
+                .spacing(12)
                 .align_x(Center),
             )
             .width(Fill)
             .center_x(Fill)
-            .padding([12, 0]),
+            .padding([6, 0]),
         )
-        .push(rule(p))
-        .push(
-            row![
-                space().width(Fill),
-                secondary_button(
-                    p,
-                    lang.pick("检查更新", "Check for Updates"),
-                    Message::CheckUpdates,
-                )
-            ]
-            .align_y(Center),
-        )
+        .push(license_card);
+
+    if let Some(banner) = update_banner {
+        out = out.push(banner);
+    }
+
+    out.push(rule(p))
+        .push(row![space().width(Fill), check_btn].align_y(Center))
 }
 
 fn view_hidden_options<'a>(app: &'a App, content: Column<'a, Message>) -> Column<'a, Message> {

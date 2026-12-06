@@ -223,8 +223,13 @@ impl App {
                 extend,
             } => {
                 if !self.presenting() && self.pending_link_pick.is_some() {
-                    self.gesture.annotation_consumed_press = true;
-                    self.complete_internal_link_pick(at);
+                    if let Some(page) = self.tab.viewer.hit_page(at) {
+                        self.tab.viewer.focus_page(page);
+                        self.refresh_page_input();
+                        self.sync_active_tab_slot();
+                    }
+                    self.gesture.annotation_consumed_press = false;
+                    self.tab.viewer.press(at, granularity, extend);
                     return Task::none();
                 }
                 if let Some(page) = self.tab.viewer.hit_page(at) {
@@ -363,6 +368,13 @@ impl App {
                 }
             }
             Interaction::Released => {
+                if !self.presenting()
+                    && self.pending_link_pick.is_some()
+                    && self.complete_internal_link_pick_from_selection()
+                {
+                    self.gesture.annotation_consumed_press = true;
+                    return Task::none();
+                }
                 if self.tab.annotation.is_dragging() {
                     let outcome = self.tab.annotation.pointer_up();
                     self.gesture.annotation_space_held = false;
@@ -380,6 +392,9 @@ impl App {
             Interaction::Clicked { at } => {
                 if self.gesture.annotation_consumed_press {
                     self.gesture.annotation_consumed_press = false;
+                } else if !self.presenting() && self.pending_link_pick.is_some() {
+                    self.tab.viewer.clear_selection();
+                    self.complete_internal_link_pick(at);
                 } else if !self.presenting()
                     && let Some(hit) = self.annotation_page_hit(at)
                     && let Some(link) = self.tab.annotation.internal_link_at(hit)
@@ -780,14 +795,93 @@ impl App {
         }
     }
 
-    /// Completes an in-progress internal link target pick at viewport-local `at`,
-    /// binding the link to the clicked text line and returning cleanly to the source position.
+    /// Completes an in-progress internal link target pick when the user dragged
+    /// a text selection on the target page, using the selected text line & snippet.
+    fn complete_internal_link_pick_from_selection(&mut self) -> bool {
+        let raw = self.tab.viewer.selected_quads();
+        let Some((target_slot, page_size, rects)) =
+            raw.into_iter().find(|(_, _, r)| !r.is_empty())
+        else {
+            return false;
+        };
+        let min_top = rects
+            .iter()
+            .map(|r| r.y0.min(r.y1))
+            .reduce(f32::min)
+            .unwrap_or(0.0);
+        let top_norm = if page_size.height > 1.0 {
+            (min_top / page_size.height).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let cleaned = self
+            .tab
+            .viewer
+            .selected_text_preview()
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let target_label = truncate_link_label(&cleaned);
+        self.tab.viewer.clear_selection();
+        self.finalize_internal_link_pick(target_slot, top_norm, target_label);
+        true
+    }
+
+    /// Completes an in-progress internal link target pick at viewport-local `at`
+    /// (supports clicking either a target text line or a target annotation/element).
     fn complete_internal_link_pick(&mut self, at: Point) {
-        let Some((target_slot, target_top_norm, target_label)) =
+        let Some((mut target_slot, mut target_top_norm, mut target_label)) =
             self.tab.viewer.link_target_at(at)
         else {
             return;
         };
+        // If the click landed on an existing annotation element (e.g. an image, box,
+        // text box, or bubble), anchor precisely to that element's top edge.
+        if let Some(hit) = self.annotation_page_hit(at)
+            && let Some(hit_id) = self.tab.annotation.hit_test_at(hit)
+            && let Some(ann) = self
+                .tab
+                .annotation
+                .page_annotations(hit.source)
+                .and_then(|list| list.iter().find(|a| a.id == hit_id))
+            && let Some(slot) = self.tab.viewer_order.slot_of(hit.source)
+        {
+            let paper = hit.view.paper_frame();
+            let b = ann.rotated_visual_bounds(paper, paper.page_points);
+            let top_screen = hit.view.paper_vis_to_screen(crate::annotation::geometry::VisPoint::new(
+                b.center().x,
+                b.y0,
+            ));
+            if hit.view.rect.height > 1.0 {
+                target_slot = slot;
+                target_top_norm =
+                    ((top_screen.y - hit.view.rect.y) / hit.view.rect.height).clamp(0.0, 1.0);
+            }
+            if target_label.is_empty() {
+                target_label = match &ann.shape {
+                    crate::annotation::model::Shape::Text { content, .. }
+                    | crate::annotation::model::Shape::Bubble { content, .. }
+                    | crate::annotation::model::Shape::MarginNote { content, .. }
+                    | crate::annotation::model::Shape::StickyNote { content, .. } => {
+                        truncate_link_label(&content.split_whitespace().collect::<Vec<_>>().join(" "))
+                    }
+                    crate::annotation::model::Shape::Image { .. } => {
+                        self.language.pick("图片元素", "Image").to_string()
+                    }
+                    _ => self.language.pick("页面元素", "Element").to_string(),
+                };
+            }
+        }
+        self.finalize_internal_link_pick(target_slot, target_top_norm, target_label);
+    }
+
+    fn finalize_internal_link_pick(
+        &mut self,
+        target_slot: u32,
+        target_top_norm: f32,
+        target_label: String,
+    ) {
         let Some(pick) = self.pending_link_pick.take() else {
             return;
         };
@@ -1573,6 +1667,19 @@ fn normalize_outline_title(raw: &str, page_slot: u32, language: Language) -> Str
     }
     let mut chars = flat.chars();
     let head: String = chars.by_ref().take(80).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+fn truncate_link_label(cleaned: &str) -> String {
+    if cleaned.is_empty() {
+        return String::new();
+    }
+    let mut chars = cleaned.chars();
+    let head: String = chars.by_ref().take(24).collect();
     if chars.next().is_some() {
         format!("{head}…")
     } else {

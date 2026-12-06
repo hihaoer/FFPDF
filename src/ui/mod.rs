@@ -301,8 +301,8 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
             let banner = container(
                 row![
                     text(lang.pick(
-                        "选择跳转目标：滚动或点目录前往目标页，单击目标文本行即可建立跳转",
-                        "Pick link target: scroll or navigate to target page, then click the target text line",
+                        "选择跳转目标：前往目标页后，划选目标文字或单击目标位置/元素即可建立跳转",
+                        "Pick link target: navigate to target page, then select text or click target element",
                     ))
                     .size(theme::TEXT_SMALL)
                     .font(crate::annotation::model::FontChoice::DEFAULT.to_iced_strong())

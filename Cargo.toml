@@ -1,11 +1,11 @@
 [package]
 name = "folio"
-version = "0.5.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.92"
 description = "FFPDF — PDF reader and editor built on Folio Flow"
 license = "MIT"
-repository = "https://github.com/kelsoz/Folio-Flow"
+repository = "https://github.com/hihaoer/FFPDF"
 
 [[bin]]
 name = "ffpdf"

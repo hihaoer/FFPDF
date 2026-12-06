@@ -1203,32 +1203,10 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
         Shape::StickyNote { quads, anchor, .. } => {
             draw_sticky_note(frame, quads, *anchor, style, tf);
         }
-        Shape::InternalLink { quads, .. } => {
-            let tint = Color {
-                a: (0.12 * style.opacity).clamp(0.04, 0.32),
-                ..stroke_color
-            };
-            for (rect, radius) in paths::highlight_quads_screen(quads, tf, unit_px) {
-                if rect.width < 0.5 || rect.height < 0.5 {
-                    continue;
-                }
-                frame.fill(&rounded_rect_path(rect, radius), tint);
-            }
-            let line_w = (1.35 * unit_px).max(1.0);
-            for (a, b) in quads {
-                let raw = paths::text_markup_rect_screen(*a, *b, tf);
-                if raw.width < 0.5 || raw.height < 0.5 {
-                    continue;
-                }
-                let y = paths::text_underline_y(raw, unit_px, false);
-                frame.stroke(
-                    &Path::line(Point::new(raw.x, y), Point::new(raw.x + raw.width, y)),
-                    Stroke::default()
-                        .with_width(line_w)
-                        .with_color(stroke_color)
-                        .with_line_cap(LineCap::Round),
-                );
-            }
+        Shape::InternalLink { .. } => {
+            // Pure `#0000FF` Screen-blended link text is composited directly over
+            // the rendered page tiles in `viewer/widget.rs` (zero background block,
+            // zero underline). Selection outline is still painted when selected.
         }
     }
 }
@@ -1253,7 +1231,7 @@ fn draw_sticky_note(
     }
 
     let badge = sticky_note_badge_rect(anchor, tf);
-    let shadow_offset = (1.2 * unit_px).clamp(0.8, 3.0);
+    let shadow_offset = (0.8 * unit_px).clamp(0.6, 2.0);
     let shadow_rect = Rectangle::new(
         Point::new(badge.x, badge.y + shadow_offset),
         badge.size(),
@@ -1261,7 +1239,7 @@ fn draw_sticky_note(
     let shadow_path = paths::canvas_path(|sink| paths::emit_sticky_note_badge(sink, shadow_rect));
     frame.fill(
         &shadow_path,
-        Color::from_rgba(0.0, 0.0, 0.0, 0.16 * style.opacity),
+        Color::from_rgba(0.0, 0.0, 0.0, 0.14 * style.opacity),
     );
 
     let body_path = paths::canvas_path(|sink| paths::emit_sticky_note_badge(sink, badge));
@@ -1276,7 +1254,7 @@ fn draw_sticky_note(
     frame.stroke(
         &body_path,
         Stroke::default()
-            .with_width((1.05 * unit_px).clamp(0.8, 3.0))
+            .with_width((0.85 * unit_px).clamp(0.7, 2.2))
             .with_color(border_color)
             .with_line_join(LineJoin::Round),
     );
@@ -1285,7 +1263,7 @@ fn draw_sticky_note(
     frame.stroke(
         &lines_path,
         Stroke::default()
-            .with_width((1.35 * unit_px).clamp(0.95, 3.5))
+            .with_width((0.95 * unit_px).clamp(0.75, 2.5))
             .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.96 * style.opacity))
             .with_line_cap(LineCap::Round),
     );

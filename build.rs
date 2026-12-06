@@ -81,33 +81,8 @@ fn resolve_display_version(manifest_dir: &Path, pkg_version: &str) -> (String, u
         }
     }
 
-    let git_head = manifest_dir.join(".git/HEAD");
-    if git_head.is_file() {
-        println!("cargo:rerun-if-changed={}", git_head.display());
-        if let Ok(head) = std::fs::read_to_string(&git_head)
-            && let Some(reference) = head.trim().strip_prefix("ref: ")
-        {
-            let ref_path = manifest_dir.join(".git").join(reference.trim());
-            if ref_path.is_file() {
-                println!("cargo:rerun-if-changed={}", ref_path.display());
-            }
-        }
-    }
-
-    let short_sha = std::process::Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .current_dir(manifest_dir)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .map(|text| text.trim().to_owned())
-        .filter(|text| !text.is_empty());
-
-    match short_sha {
-        Some(sha) => (format!("{pkg_version} ({sha})"), 0),
-        None => (pkg_version.to_owned(), 0),
-    }
+    let _ = manifest_dir;
+    (pkg_version.to_owned(), 0)
 }
 
 /// Embeds an `Info.plist` into the Mach-O `__TEXT,__info_plist` section for

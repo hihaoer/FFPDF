@@ -982,20 +982,20 @@ impl AnnotationState {
         let mut style = AnnotationStyle::default_sticky_note();
         style.font_family = self.style_for(ToolId::Bubble).font_family;
 
-        // Place the sticky note badge neatly near the top-right corner of the first quad
-        // so it sits right beside the highlighted phrase without covering text.
+        // Place the compact sticky note badge neatly in the inter-line gap just above
+        // the top-right corner of the first quad so it never obscures neighboring text.
         let (first_a, first_b) = quads[0];
         let p0 = paper.norm_to_screen(first_a);
         let p1 = paper.norm_to_screen(first_b);
         let right_x = p0.x.max(p1.x);
         let top_y = p0.y.min(p1.y);
-        let badge_side = paper.stroke_px(17.0).max(11.0);
+        let badge_side = paper.stroke_px(10.5).max(8.5);
         let anchor_screen = Point::new(
-            (right_x + badge_side * 0.55).clamp(
+            (right_x + badge_side * 0.16).clamp(
                 paper.rect.x + badge_side * 0.6,
                 (paper.rect.x + paper.rect.width - badge_side * 0.6).max(paper.rect.x + 1.0),
             ),
-            (top_y + badge_side * 0.25).clamp(
+            (top_y - badge_side * 0.25).clamp(
                 paper.rect.y + badge_side * 0.6,
                 (paper.rect.y + paper.rect.height - badge_side * 0.6).max(paper.rect.y + 1.0),
             ),

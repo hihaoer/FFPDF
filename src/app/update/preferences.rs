@@ -190,41 +190,102 @@ impl App {
     }
 
     pub(super) fn handle_open_project(&self, releases: bool) {
-        if let Some(address) = web::Address::parse(if releases {
-            "https://github.com/kelsoz/Folio-Flow/releases"
+        let url = if releases {
+            crate::update_check::RELEASES_PAGE
         } else {
-            "https://github.com/kelsoz/Folio-Flow"
-        }) {
+            crate::update_check::PROJECT_HOMEPAGE
+        };
+        if let Some(address) = web::Address::parse(url) {
             address.open();
         }
     }
 
     pub(super) fn handle_check_updates(&mut self) -> Task<Message> {
-        let (channel, cmd) = if cfg!(windows) {
-            (
-                "Scoop",
-                "scoop bucket add kelsoz https://github.com/kelsoz/scoop-bucket; scoop update; if ($?) { scoop install kelsoz/folio-flow; scoop update folio-flow }",
-            )
-        } else {
-            (
-                "Homebrew",
-                "brew update && if brew list --cask folio-flow >/dev/null 2>&1; then brew upgrade --cask kelsoz/tap/folio-flow; else brew install --cask --force kelsoz/tap/folio-flow; fi",
-            )
-        };
-        let notice = match self.language {
-            Language::Zh => {
-                format!(
-                    "已复制 {channel} 更新命令，请在终端粘贴运行（未安装 {channel} 可点「更新说明」手动下载）"
-                )
+        use crate::update_check::{CURRENT_VERSION, UpdateCheckState, normalize_version};
+
+        if cfg!(test) {
+            let current = normalize_version(CURRENT_VERSION);
+            self.update_check = UpdateCheckState::UpToDate {
+                current: current.clone(),
+            };
+            self.notify(
+                match self.language {
+                    Language::Zh => format!("当前已是最新版本 v{current}"),
+                    Language::En => format!("Already up to date (v{current})"),
+                },
+                Tone::Info,
+            );
+            return Task::none();
+        }
+
+        if matches!(self.update_check, UpdateCheckState::Checking) {
+            return Task::none();
+        }
+        self.update_check = UpdateCheckState::Checking;
+        self.notify(
+            self.language.pick(
+                "正在从 GitHub Releases 检查更新…",
+                "Checking GitHub Releases for updates…",
+            ),
+            Tone::Info,
+        );
+
+        let lang = self.language;
+        let (tx, rx) = iced::futures::channel::oneshot::channel();
+        let _ = std::thread::Builder::new()
+            .name("ffpdf-update-check".into())
+            .spawn(move || {
+                let state = crate::update_check::check_latest_release(lang);
+                let _ = tx.send(state);
+            });
+
+        Task::perform(
+            async move {
+                rx.await.unwrap_or_else(|_| {
+                    UpdateCheckState::Failed(
+                        lang.pick("检查更新任务意外中断", "Update check stopped unexpectedly")
+                            .to_string(),
+                    )
+                })
+            },
+            Message::UpdateCheckFinished,
+        )
+    }
+
+    pub(super) fn handle_update_check_finished(
+        &mut self,
+        state: crate::update_check::UpdateCheckState,
+    ) {
+        use crate::update_check::UpdateCheckState;
+        match &state {
+            UpdateCheckState::UpToDate { current } => {
+                self.notify(
+                    match self.language {
+                        Language::Zh => format!("当前已是最新版本 v{current}"),
+                        Language::En => format!("FFPDF v{current} is up to date"),
+                    },
+                    Tone::Info,
+                );
             }
-            Language::En => {
-                format!(
-                    "Copied {channel} update command — paste in Terminal (or use Release Notes)"
-                )
+            UpdateCheckState::Available { latest_version, .. } => {
+                self.notify(
+                    match self.language {
+                        Language::Zh => {
+                            format!("发现新版本 v{latest_version}，可在关于页直接下载")
+                        }
+                        Language::En => {
+                            format!("New version v{latest_version} available — download in About")
+                        }
+                    },
+                    Tone::Info,
+                );
             }
-        };
-        self.notify(notice, Tone::Info);
-        iced::clipboard::write(cmd.to_string())
+            UpdateCheckState::Failed(err) => {
+                self.notify(err.clone(), Tone::Error);
+            }
+            UpdateCheckState::Idle | UpdateCheckState::Checking => {}
+        }
+        self.update_check = state;
     }
 
     pub(super) fn handle_default_pdf_result(&mut self, result: Result<(), String>) {

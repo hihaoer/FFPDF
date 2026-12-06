@@ -115,6 +115,42 @@ pub fn composite_annotations_onto_rgb(
             dst_px[2] = (src_px[2] as u32 + ((dst_px[2] as u32 * inv + 127) / 255)).min(255) as u8;
         }
     }
+
+    // Apply pure `#0000FF` Screen blending directly onto the page RgbImage for
+    // `Shape::InternalLink` so white paper stays untouched and black text turns crisp blue.
+    let screen_u8 = |base: u8, blend: u8| -> u8 {
+        255 - (((255 - u32::from(base)) * (255 - u32::from(blend)) + 127) / 255) as u8
+    };
+    let img_w = w as usize;
+    let img_h = h as usize;
+    let raw_dst = image.as_mut();
+    for ann in annotations {
+        let Shape::InternalLink { quads, .. } = &ann.shape else {
+            continue;
+        };
+        let cr = (ann.style.color[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let cg = (ann.style.color[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let cb = (ann.style.color[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+        for (a, b) in quads {
+            let r = paths::text_markup_rect_screen(*a, *b, tf);
+            if r.width < 0.5 || r.height < 0.5 {
+                continue;
+            }
+            let x0 = (r.x.floor().max(0.0) as usize).min(img_w);
+            let y0 = (r.y.floor().max(0.0) as usize).min(img_h);
+            let x1 = ((r.x + r.width).ceil().max(0.0) as usize).min(img_w);
+            let y1 = ((r.y + r.height).ceil().max(0.0) as usize).min(img_h);
+            for y in y0..y1 {
+                let row_off = y * img_w * 3;
+                for x in x0..x1 {
+                    let idx = row_off + x * 3;
+                    raw_dst[idx] = screen_u8(raw_dst[idx], cr);
+                    raw_dst[idx + 1] = screen_u8(raw_dst[idx + 1], cg);
+                    raw_dst[idx + 2] = screen_u8(raw_dst[idx + 2], cb);
+                }
+            }
+        }
+    }
 }
 
 /// Renders all `annotations` on a page into a tight-bounds transparent `Pixmap` at `dpi`,
@@ -1073,13 +1109,13 @@ fn draw_single_annotation(
             }
             let badge = sticky_note_badge_rect(*anchor, tf);
             let shadow_rect = Rectangle::new(
-                Point::new(badge.x, badge.y + (1.2 * unit_px).clamp(0.8, 5.0)),
+                Point::new(badge.x, badge.y + (0.8 * unit_px).clamp(0.6, 3.5)),
                 badge.size(),
             );
             if let Some(sp) = paths::skia_path(|sink| paths::emit_sticky_note_badge(sink, shadow_rect)) {
                 pixmap.fill_path(
                     &sp,
-                    &paint_for(Color::from_rgba(0.0, 0.0, 0.0, 0.16 * style.opacity)),
+                    &paint_for(Color::from_rgba(0.0, 0.0, 0.0, 0.14 * style.opacity)),
                     FillRule::Winding,
                     xform,
                     None,
@@ -1094,7 +1130,7 @@ fn draw_single_annotation(
                     (0.92 * style.opacity).clamp(0.15, 1.0),
                 );
                 let bstroke = Stroke {
-                    width: (1.05 * unit_px).clamp(0.8, 6.0),
+                    width: (0.85 * unit_px).clamp(0.7, 4.5),
                     line_join: LineJoin::Round,
                     ..Stroke::default()
                 };
@@ -1102,7 +1138,7 @@ fn draw_single_annotation(
             }
             if let Some(lp) = paths::skia_path(|sink| paths::emit_sticky_note_lines(sink, badge)) {
                 let lstroke = Stroke {
-                    width: (1.35 * unit_px).clamp(0.95, 7.0),
+                    width: (0.95 * unit_px).clamp(0.75, 5.0),
                     line_cap: LineCap::Round,
                     ..Stroke::default()
                 };
@@ -1115,41 +1151,9 @@ fn draw_single_annotation(
                 );
             }
         }
-        Shape::InternalLink { quads, .. } => {
-            let tint = Color {
-                a: (0.12 * style.opacity).clamp(0.04, 0.32),
-                ..stroke_color
-            };
-            for (rect, radius) in paths::highlight_quads_screen(quads, tf, unit_px) {
-                if let Some(path) = rounded_rect_skia_path(rect, radius) {
-                    pixmap.fill_path(
-                        &path,
-                        &paint_for(tint),
-                        FillRule::Winding,
-                        xform,
-                        None,
-                    );
-                }
-            }
-            let lw = (1.35 * unit_px).max(1.0);
-            let lstroke = Stroke {
-                width: lw,
-                line_cap: LineCap::Round,
-                ..Stroke::default()
-            };
-            for (a, b) in quads {
-                let raw = paths::text_markup_rect_screen(*a, *b, tf);
-                if raw.width < 0.5 || raw.height < 0.5 {
-                    continue;
-                }
-                let y = paths::text_underline_y(raw, unit_px, false);
-                let mut pb = PathBuilder::new();
-                pb.move_to(raw.x, y);
-                pb.line_to(raw.x + raw.width, y);
-                if let Some(path) = pb.finish() {
-                    pixmap.stroke_path(&path, &paint_for(stroke_color), &lstroke, xform, None);
-                }
-            }
+        Shape::InternalLink { .. } => {
+            // Composited directly via Screen blending onto the base page RGB buffer in
+            // `composite_annotations_onto_rgb` so white paper remains untouched.
         }
     }
 }

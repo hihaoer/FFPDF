@@ -6409,6 +6409,8 @@ fn sticky_note_internal_link_context_menu_and_unlock_dialog_workflow() {
         granularity: crate::engine::Granularity::Char,
         extend: false,
     }));
+    let _ = app.update(Message::Viewer(Interaction::Released));
+    let _ = app.update(Message::Viewer(Interaction::Clicked { at: target_click }));
     assert!(app.pending_link_pick.is_none());
     assert!(
         (app.tab.viewer.scroll_y() - return_y).abs() < 2.0,
@@ -6423,11 +6425,31 @@ fn sticky_note_internal_link_context_menu_and_unlock_dialog_workflow() {
         .iter()
         .find(|a| matches!(a.shape, Shape::InternalLink { .. }))
         .expect("internal link added");
+    assert_eq!(link_ann.style.color, [0.0, 0.0, 1.0, 1.0]);
     if let Shape::InternalLink { target_source, .. } = link_ann.shape {
         assert_eq!(target_source, app.tab.viewer_order.source_at(1));
     }
 
-    // 4. Unlock PDF dialog opens from File menu pre-filled with the current PDF path.
+    // 4. About dialog exposes v1.0.0, MIT License notice, project home, and update check.
+    let _ = app.update(Message::ShowAbout);
+    app.dialog_motion = crate::motion::Tween::new(1.0);
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            app.view(),
+        );
+        assert!(ui.find("开源许可（MIT License）").is_ok());
+        assert!(ui.find("项目主页 ↗").is_ok());
+        assert!(ui.find("发布与更新 ↗").is_ok());
+    }
+    let _ = app.update(Message::ToggleAboutLicense);
+    assert!(app.about_license_expanded);
+
+    // 5. Unlock PDF dialog opens from File menu pre-filled with the current PDF path.
     let _ = app.update(Message::ShowUnlockDialog);
     let dlg = app.dialog.as_ref().expect("unlock dialog open");
     assert_eq!(dlg.kind, ui::dialog::Kind::UnlockPdf);

@@ -598,7 +598,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
             && !self.viewer.presenting
             && overlay.link_picking
         {
-            return mouse::Interaction::Crosshair;
+            if self.viewer.is_over_text(position) {
+                return mouse::Interaction::Text;
+            }
+            if self.viewer.page_at_screen(position).is_some() {
+                return mouse::Interaction::Pointer;
+            }
+            return mouse::Interaction::Idle;
         }
 
         let make_hit = |overlay: &AnnotationOverlay<'_>| {
@@ -794,6 +800,25 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                                 );
                             }
                         }
+                    }
+
+                    if let Some(overlay) = self.annotations
+                        && overlay.state.visible
+                    {
+                        draw_internal_link_recolors(
+                            renderer,
+                            viewer,
+                            overlay,
+                            page,
+                            scale,
+                            device,
+                            rect_x_px,
+                            rect_y_px,
+                            page_width,
+                            page_height,
+                            filter,
+                            clip,
+                        );
                     }
                 } else {
                     // Until every visible tile arrives, paint one old page
@@ -1091,5 +1116,203 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 );
             }
         });
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct LinkRecolorKey {
+    doc_id: u64,
+    page: u32,
+    scale_bits: u32,
+    ann_id: u64,
+    quad_idx: usize,
+    px0: u32,
+    py0: u32,
+    px1: u32,
+    py1: u32,
+    color_rgb: [u8; 3],
+}
+
+static LINK_RECOLOR_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<lru::LruCache<LinkRecolorKey, image::Handle>>,
+> = std::sync::LazyLock::new(|| {
+    std::sync::Mutex::new(lru::LruCache::new(std::num::NonZeroUsize::new(64).unwrap()))
+});
+
+/// Composites pure `#0000FF` Screen-blended link text patches directly over the
+/// rendered page tiles: white paper stays 100% transparent (no background block,
+/// no underline) while dark glyphs become crisp hyperlink blue.
+#[allow(clippy::too_many_arguments)]
+fn draw_internal_link_recolors(
+    renderer: &mut iced::Renderer,
+    viewer: &Viewer,
+    overlay: AnnotationOverlay<'_>,
+    page: u32,
+    scale: f32,
+    device: f32,
+    rect_x_px: f32,
+    rect_y_px: f32,
+    page_width: u32,
+    page_height: u32,
+    filter: image::FilterMethod,
+    clip: Rectangle,
+) {
+    let source = overlay.order.source_at(page);
+    let Some(list) = overlay.state.page_annotations(source) else {
+        return;
+    };
+    let has_links = list
+        .iter()
+        .any(|ann| matches!(ann.shape, crate::annotation::model::Shape::InternalLink { .. }));
+    if !has_links || page_width == 0 || page_height == 0 {
+        return;
+    }
+
+    let doc_id = viewer.doc.as_ref().map_or(0, |d| d.id);
+    let rotation = overlay.edits.rotation_of(source);
+    let crop = overlay
+        .edits
+        .crop_of(source)
+        .unwrap_or(crate::engine::NormalizedCrop::FULL);
+    let page_size = viewer.size(page);
+    let pixel_rect = Rectangle::new(
+        Point::ORIGIN,
+        Size::new(page_width as f32, page_height as f32),
+    );
+    let pixel_view = crate::annotation::geometry::PageView::new(
+        pixel_rect,
+        Size::new(page_size.width, page_size.height),
+        rotation,
+        crop,
+    );
+    let scale_bits = scale.to_bits();
+
+    let screen_u8 = |base: u8, blend: u8| -> u8 {
+        255 - (((255 - u32::from(base)) * (255 - u32::from(blend)) + 127) / 255) as u8
+    };
+
+    for ann in list {
+        let crate::annotation::model::Shape::InternalLink { quads, .. } = &ann.shape else {
+            continue;
+        };
+        let cr = (ann.style.color[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let cg = (ann.style.color[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let cb = (ann.style.color[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+
+        for (quad_idx, &(qa, qb)) in quads.iter().enumerate() {
+            let p0 = pixel_view.paper_norm_to_screen(qa);
+            let p1 = pixel_view.paper_norm_to_screen(qb);
+            let px0 = (p0.x.min(p1.x).floor().max(0.0) as u32).min(page_width);
+            let py0 = (p0.y.min(p1.y).floor().max(0.0) as u32).min(page_height);
+            let px1 = (p0.x.max(p1.x).ceil().max(0.0) as u32).min(page_width);
+            let py1 = (p0.y.max(p1.y).ceil().max(0.0) as u32).min(page_height);
+            if px1 <= px0 || py1 <= py0 {
+                continue;
+            }
+            let w = px1 - px0;
+            let h = py1 - py0;
+            if w > 4096 || h > 4096 {
+                continue;
+            }
+
+            let key = LinkRecolorKey {
+                doc_id,
+                page,
+                scale_bits,
+                ann_id: ann.id.0,
+                quad_idx,
+                px0,
+                py0,
+                px1,
+                py1,
+                color_rgb: [cr, cg, cb],
+            };
+
+            let cached_handle = LINK_RECOLOR_CACHE
+                .lock()
+                .ok()
+                .and_then(|mut cache| cache.get(&key).cloned());
+
+            let handle = if let Some(h) = cached_handle {
+                h
+            } else {
+                let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+                let mut sampled_any = false;
+
+                let c0 = (px0 / TILE) as u16;
+                let c1 = ((px1 - 1) / TILE) as u16;
+                let r0 = (py0 / TILE) as u16;
+                let r1 = ((py1 - 1) / TILE) as u16;
+
+                for trow in r0..=r1 {
+                    let ty0 = u32::from(trow) * TILE;
+                    for tcol in c0..=c1 {
+                        let tx0 = u32::from(tcol) * TILE;
+                        let Some(tile) = viewer.tiles.peek(&TileKey {
+                            page,
+                            scale: scale_bits,
+                            col: tcol,
+                            row: trow,
+                        }) else {
+                            continue;
+                        };
+                        let image::Handle::Rgba {
+                            width: tw,
+                            height: th,
+                            pixels,
+                            ..
+                        } = &tile.handle
+                        else {
+                            continue;
+                        };
+                        let ix0 = px0.max(tx0);
+                        let iy0 = py0.max(ty0);
+                        let ix1 = px1.min(tx0 + *tw);
+                        let iy1 = py1.min(ty0 + *th);
+                        if ix1 <= ix0 || iy1 <= iy0 {
+                            continue;
+                        }
+                        sampled_any = true;
+                        let src_bytes: &[u8] = pixels.as_ref();
+                        for py in iy0..iy1 {
+                            let sy = (py - ty0) as usize;
+                            let dy = (py - py0) as usize;
+                            for px in ix0..ix1 {
+                                let sx = (px - tx0) as usize;
+                                let dx = (px - px0) as usize;
+                                let si = (sy * (*tw as usize) + sx) * 4;
+                                let di = (dy * (w as usize) + dx) * 4;
+                                if si + 3 < src_bytes.len() && di + 3 < rgba.len() {
+                                    rgba[di] = screen_u8(src_bytes[si], cr);
+                                    rgba[di + 1] = screen_u8(src_bytes[si + 1], cg);
+                                    rgba[di + 2] = screen_u8(src_bytes[si + 2], cb);
+                                    rgba[di + 3] = src_bytes[si + 3];
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if !sampled_any {
+                    continue;
+                }
+                let built = image::Handle::from_rgba(w, h, rgba);
+                if let Ok(mut cache) = LINK_RECOLOR_CACHE.lock() {
+                    cache.put(key, built.clone());
+                }
+                built
+            };
+
+            renderer.draw_image(
+                image::Image::new(handle).filter_method(filter).snap(true),
+                Rectangle {
+                    x: (rect_x_px + px0 as f32) / device,
+                    y: (rect_y_px + py0 as f32) / device,
+                    width: w as f32 / device,
+                    height: h as f32 / device,
+                },
+                clip,
+            );
+        }
     }
 }

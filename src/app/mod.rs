@@ -134,6 +134,10 @@ pub struct App {
     pub hovered_sticky: Option<crate::annotation::HoveredStickyNote>,
     /// Currently hovered internal link (for destination tooltip pill).
     pub hovered_link: Option<crate::annotation::HoveredInternalLink>,
+    /// Live GitHub Releases update-check state displayed inside the About dialog.
+    pub update_check: crate::update_check::UpdateCheckState,
+    /// Whether the full MIT License text is expanded in the About dialog.
+    pub about_license_expanded: bool,
 }
 
 /// Time window within which consecutive OS `FileDropped` events are treated as
@@ -335,6 +339,8 @@ impl App {
             pending_link_pick: None,
             hovered_sticky: None,
             hovered_link: None,
+            update_check: crate::update_check::UpdateCheckState::Idle,
+            about_license_expanded: false,
         };
 
         if !cfg!(test) {

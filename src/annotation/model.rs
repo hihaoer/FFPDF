@@ -504,15 +504,15 @@ impl AnnotationStyle {
 
     pub fn default_internal_link() -> Self {
         Self {
-            color: [0.04, 0.42, 0.88, 1.0], // Crisp hyperlink blue (#0A6BE0)
-            stroke_width: 1.35,
+            color: [0.0, 0.0, 1.0, 1.0], // Pure hyperlink blue (#0000FF)
+            stroke_width: 1.0,
             opacity: 1.0,
             fill_enabled: false,
-            fill_color: [0.04, 0.42, 0.88, 1.0],
+            fill_color: [0.0, 0.0, 1.0, 1.0],
             font_size: 12.0,
             line_height: DEFAULT_TEXT_LINE_HEIGHT,
             paragraph_spacing: DEFAULT_TEXT_PARAGRAPH_SPACING,
-            corner_radius: 2.0,
+            corner_radius: 0.0,
             stroke_pattern: StrokePattern::Solid,
             dash_scale: 1.0,
             rect_border: RectBorderStyle::Normal,
@@ -649,10 +649,11 @@ pub enum Shape {
 }
 
 /// Computes the screen-space icon rectangle for a collapsed [`Shape::StickyNote`] badge
-/// centered around `anchor` (17pt × 17pt at 72 DPI, scaling smoothly with zoom/DPI).
+/// centered around `anchor` (10.5pt × 10.5pt at 72 DPI, compact enough to sit cleanly
+/// in inter-line whitespace without obscuring body text).
 pub fn sticky_note_badge_rect(anchor: NormPoint, tf: PaperFrame) -> iced::Rectangle {
     let center = tf.norm_to_screen(anchor);
-    let side = tf.stroke_px(17.0).max(11.0);
+    let side = tf.stroke_px(10.5).max(8.5);
     iced::Rectangle::new(
         iced::Point::new(center.x - side * 0.5, center.y - side * 0.5),
         Size::new(side, side),

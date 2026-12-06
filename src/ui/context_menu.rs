@@ -229,12 +229,6 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                     Some(Action::AddStickyNote),
                     palette,
                 ),
-                row_action(
-                    lang.pick("添加链接跳转…", "Add Link Jump…"),
-                    "",
-                    Some(Action::AddInternalLink),
-                    palette,
-                ),
                 highlight_row,
                 row_action(
                     lang.pick("下划线", "Underline"),
@@ -255,6 +249,12 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                     palette,
                 ),
                 rule(),
+                row_action(
+                    lang.pick("添加链接跳转…", "Add Link Jump…"),
+                    "",
+                    Some(Action::AddInternalLink),
+                    palette,
+                ),
                 row_action(
                     lang.pick("添加到书签大纲", "Add Outline Item"),
                     "",

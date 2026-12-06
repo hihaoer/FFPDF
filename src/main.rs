@@ -14,6 +14,7 @@ mod preferences;
 mod reading;
 mod trace;
 mod ui;
+mod update_check;
 mod web;
 
 use std::path::PathBuf;

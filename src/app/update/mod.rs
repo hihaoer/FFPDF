@@ -887,7 +887,21 @@ impl App {
                 self.handle_open_project(releases);
                 Task::none()
             }
+            Message::OpenExternalUrl(url) => {
+                if let Some(address) = web::Address::parse(&url) {
+                    address.open();
+                }
+                Task::none()
+            }
+            Message::ToggleAboutLicense => {
+                self.about_license_expanded = !self.about_license_expanded;
+                Task::none()
+            }
             Message::CheckUpdates => self.handle_check_updates(),
+            Message::UpdateCheckFinished(state) => {
+                self.handle_update_check_finished(state);
+                Task::none()
+            }
             Message::DefaultPdf => Task::perform(
                 async { crate::web::default_pdf().map_err(|e| e.to_string()) },
                 Message::DefaultPdfResult,

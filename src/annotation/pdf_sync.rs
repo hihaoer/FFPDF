@@ -290,11 +290,20 @@ fn scan_live_native_annotations_doc(doc: &LopdfDoc) -> HashMap<u64, Option<Strin
             let Some(id_str) = nm.strip_prefix(FFPDF_NM_PREFIX) else {
                 continue;
             };
-            let Ok(ann_id) = id_str.parse::<u64>() else {
+            let id_clean = id_str.strip_suffix("-hl").unwrap_or(id_str);
+            let Ok(ann_id) = id_clean.parse::<u64>() else {
                 continue;
             };
             let contents = dict.get(b"Contents").ok().and_then(decode_pdf_text_string);
-            live.insert(ann_id, contents);
+            live.entry(ann_id)
+                .and_modify(|existing: &mut Option<String>| {
+                    if existing.as_deref().is_none_or(|s| s.trim().is_empty())
+                        && contents.as_deref().is_some_and(|s| !s.trim().is_empty())
+                    {
+                        *existing = contents.clone();
+                    }
+                })
+                .or_insert(contents);
         }
     }
     live
@@ -655,6 +664,28 @@ fn apply_annotations_to_lopdf(
         let mut page_written = Vec::with_capacity(annotations.len());
 
         for ann in annotations {
+            let mut emitted_any = false;
+            // Adobe Acrobat / ISO 32000-1 spec compliance: a StickyNote with highlighted
+            // text emits a standalone `/Subtype /Highlight` (`ffpdf-ann-<id>-hl`) for the
+            // text quads PLUS a compact icon-only `/Subtype /Text` (`ffpdf-ann-<id>`) so
+            // external PDF viewers never drift, clip, or double-render the icon on zoom.
+            if let Shape::StickyNote { quads, content, .. } = &ann.shape
+                && !quads.is_empty()
+                && let Some(hl_id) = build_sticky_highlight_object(
+                    doc,
+                    page_id,
+                    ann.id.0,
+                    quads,
+                    content,
+                    ann.style,
+                    basis,
+                    fonts,
+                    snapshot.visible,
+                )
+            {
+                new_annot_refs.push(Object::Reference(hl_id));
+                emitted_any = true;
+            }
             if let Some(annot_id) = build_native_annotation_object(
                 doc,
                 page_id,
@@ -666,6 +697,9 @@ fn apply_annotations_to_lopdf(
                 snapshot.visible,
             ) {
                 new_annot_refs.push(Object::Reference(annot_id));
+                emitted_any = true;
+            }
+            if emitted_any {
                 page_written.push(ann.clone());
             }
         }
@@ -1028,6 +1062,8 @@ fn annotation_visual_rect(ann: &Annotation, pt_tf: PaperFrame, page_points: Size
             ann.style.stroke_width * 0.75 + 8.0
         }
         Shape::Text { .. } => 4.0,
+        Shape::StickyNote { .. } => 1.5,
+        Shape::InternalLink { .. } => 0.5,
         _ => ann.style.stroke_width * 0.75 + 3.0,
     };
     min_x -= pad;
@@ -1048,7 +1084,7 @@ fn annotation_visual_rect(ann: &Annotation, pt_tf: PaperFrame, page_points: Size
         }
     }
 
-    if let Shape::MarginNote { quads, .. } | Shape::StickyNote { quads, .. } = &ann.shape {
+    if let Shape::MarginNote { quads, .. } = &ann.shape {
         for &(qa, qb) in quads {
             let p0 = pt_tf.norm_to_screen(qa);
             let p1 = pt_tf.norm_to_screen(qb);
@@ -1069,6 +1105,100 @@ fn annotation_visual_rect(ann: &Annotation, pt_tf: PaperFrame, page_points: Size
         return None;
     }
     Some(Rectangle::new(Point::new(x0, y0), Size::new(w, h)))
+}
+
+/// Emits the standalone ISO 32000-1 `/Subtype /Highlight` companion annotation for a
+/// [`Shape::StickyNote`]'s source text `quads` so external PDF readers anchor the text
+/// highlight cleanly to the text lines without distorting the `/Subtype /Text` icon.
+#[allow(clippy::too_many_arguments)]
+fn build_sticky_highlight_object(
+    doc: &mut LopdfDoc,
+    page_id: ObjectId,
+    ann_id: u64,
+    quads: &[(NormPoint, NormPoint)],
+    content: &str,
+    style: AnnotationStyle,
+    basis: PagePdfBasis,
+    fonts: SharedPdfFonts,
+    visible: bool,
+) -> Option<ObjectId> {
+    if quads.is_empty() {
+        return None;
+    }
+    let hl_style = AnnotationStyle {
+        opacity: (0.28 * style.opacity).clamp(0.06, 0.58),
+        ..style
+    };
+    let hl_ann = Annotation {
+        id: super::model::AnnotationId(ann_id),
+        shape: Shape::Highlight {
+            quads: quads.to_vec(),
+            kind: TextMarkupKind::Highlight,
+        },
+        style: hl_style,
+        rotation: 0.0,
+    };
+    let pt_tf = PaperFrame::identity(
+        Rectangle::new(Point::ORIGIN, basis.page_points),
+        basis.page_points,
+    );
+    let vis_rect = annotation_visual_rect(&hl_ann, pt_tf, basis.page_points)?;
+    let pdf_rect = basis.visual_rect_to_pdf_rect(vis_rect);
+    let ap_id = build_vector_appearance_stream(doc, &hl_ann, basis, pt_tf, pdf_rect, fonts)?;
+
+    let mut dict = Dictionary::new();
+    dict.set("Type", Object::Name(b"Annot".to_vec()));
+    dict.set("Subtype", Object::Name(b"Highlight".to_vec()));
+    dict.set("P", Object::Reference(page_id));
+    dict.set(
+        "Rect",
+        Object::Array(vec![
+            Object::Real(f64::from(pdf_rect[0])),
+            Object::Real(f64::from(pdf_rect[1])),
+            Object::Real(f64::from(pdf_rect[2])),
+            Object::Real(f64::from(pdf_rect[3])),
+        ]),
+    );
+    dict.set(
+        "NM",
+        Object::String(
+            format!("{FFPDF_NM_PREFIX}{ann_id}-hl").into_bytes(),
+            StringFormat::Literal,
+        ),
+    );
+    dict.set("T", encode_pdf_text_string(FFPDF_CREATOR));
+    dict.set(
+        "M",
+        Object::String(b"D:20260101000000Z".to_vec(), StringFormat::Literal),
+    );
+    dict.set(
+        "CreationDate",
+        Object::String(b"D:20260101000000Z".to_vec(), StringFormat::Literal),
+    );
+    dict.set(
+        "F",
+        Object::Integer(if visible {
+            PDF_ANNOT_FLAG_PRINT
+        } else {
+            PDF_ANNOT_FLAG_HIDDEN
+        }),
+    );
+    dict.set("CA", Object::Real(f64::from(hl_style.opacity)));
+    dict.set("C", color_array(style.color));
+    if !content.is_empty() {
+        dict.set("Contents", encode_pdf_text_string(content));
+    }
+    let qp = build_quad_points(quads, basis);
+    if !qp.is_empty() {
+        dict.set("QuadPoints", Object::Array(qp));
+    }
+    let mut ap_dict = Dictionary::new();
+    ap_dict.set("N", Object::Reference(ap_id));
+    dict.set("AP", Object::Dictionary(ap_dict));
+
+    let id = doc.new_object_id();
+    doc.objects.insert(id, Object::Dictionary(dict));
+    Some(id)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2252,18 +2382,11 @@ fn build_vector_appearance_stream(
                 m[0], m[1], m[2], m[3], m[4], m[5]
             );
         }
-        Shape::StickyNote { quads, anchor, .. } => {
+        Shape::StickyNote { anchor, .. } => {
+            // Render ONLY the compact icon badge in `/Subtype /Text`'s `/AP /N`
+            // (source highlight quads are emitted as a standalone `/Subtype /Highlight`
+            // so external PDF readers never drift or double-render the icon on zoom).
             let [r, g, b, _] = style.color;
-            if !quads.is_empty() {
-                add_gs(&mut ext_gstates, "GS_HL", (0.28 * op).clamp(0.05, 0.60), true);
-                let _ = writeln!(stream, "q /GS_HL gs {r:.3} {g:.3} {b:.3} rg");
-                let mut hl_pw = PdfPathWriter::new(basis, None);
-                for (qrect, rad) in paths::highlight_quads_screen(quads, pt_tf, 1.0) {
-                    paths::emit_rounded_rect(&mut hl_pw, qrect, rad);
-                }
-                stream.push_str(&hl_pw.finish());
-                stream.push_str("f Q\n");
-            }
             add_gs(&mut ext_gstates, "GS_FULL", op, false);
             let badge = sticky_note_badge_rect(*anchor, pt_tf);
             let mut body_pw = PdfPathWriter::new(basis, None);
@@ -2278,13 +2401,13 @@ fn build_vector_appearance_stream(
             );
             let _ = writeln!(
                 stream,
-                "q /GS_FULL gs {br:.3} {bg:.3} {bb:.3} RG 1.05 w 1 j\n{body_ops}S Q"
+                "q /GS_FULL gs {br:.3} {bg:.3} {bb:.3} RG 0.85 w 1 j\n{body_ops}S Q"
             );
             let mut lines_pw = PdfPathWriter::new(basis, None);
             paths::emit_sticky_note_lines(&mut lines_pw, badge);
             let _ = writeln!(
                 stream,
-                "q /GS_FULL gs 1.000 1.000 1.000 RG 1.35 w 1 J\n{}S Q",
+                "q /GS_FULL gs 1.000 1.000 1.000 RG 0.95 w 1 J\n{}S Q",
                 lines_pw.finish()
             );
         }
@@ -2292,27 +2415,28 @@ fn build_vector_appearance_stream(
             if quads.is_empty() {
                 return None;
             }
+            // Pure `#0000FF` hyperlink text via PDF `/BM /Screen` optical blending:
+            // white page paper stays 100% transparent (no background block, no underline)
+            // while dark text turns crisp pure blue without touching the page content stream.
             let [r, g, b, _] = style.color;
-            add_gs(&mut ext_gstates, "GS_TINT", (0.12 * op).clamp(0.04, 0.32), true);
-            let _ = writeln!(stream, "q /GS_TINT gs {r:.3} {g:.3} {b:.3} rg");
-            let mut tint_pw = PdfPathWriter::new(basis, None);
-            for (qrect, rad) in paths::highlight_quads_screen(quads, pt_tf, 1.0) {
-                paths::emit_rounded_rect(&mut tint_pw, qrect, rad);
-            }
-            stream.push_str(&tint_pw.finish());
-            stream.push_str("f Q\n");
+            let mut gs = Dictionary::new();
+            gs.set("Type", Object::Name(b"ExtGState".to_vec()));
+            gs.set("ca", Object::Real(f64::from(op)));
+            gs.set("CA", Object::Real(f64::from(op)));
+            gs.set("BM", Object::Name(b"Screen".to_vec()));
+            ext_gstates.set("GS_SCREEN", Object::Dictionary(gs));
 
-            add_gs(&mut ext_gstates, "GS_LINE", op, false);
-            let _ = writeln!(stream, "q /GS_LINE gs {r:.3} {g:.3} {b:.3} RG 1.35 w 1 J");
-            let mut line_pw = PdfPathWriter::new(basis, None);
+            let _ = writeln!(stream, "q /GS_SCREEN gs {r:.3} {g:.3} {b:.3} rg");
+            let mut pw = PdfPathWriter::new(basis, None);
             for &(qa, qb) in quads {
                 let raw = paths::text_markup_rect_screen(qa, qb, pt_tf);
-                let y = paths::text_underline_y(raw, 1.0, false);
-                line_pw.move_to(raw.x, y);
-                line_pw.line_to(raw.x + raw.width, y);
+                if raw.width < 0.5 || raw.height < 0.5 {
+                    continue;
+                }
+                paths::emit_rounded_rect(&mut pw, raw, 0.0);
             }
-            stream.push_str(&line_pw.finish());
-            stream.push_str("S Q\n");
+            stream.push_str(&pw.finish());
+            stream.push_str("f Q\n");
         }
     }
 
@@ -3827,25 +3951,42 @@ mod tests {
             .unwrap()
             .as_array()
             .unwrap();
-        assert_eq!(annots.len(), 2);
+        // StickyNote emits standalone `/Highlight` + compact icon-only `/Text`, plus `/Link` = 3 objects.
+        assert_eq!(annots.len(), 3);
 
-        let d0 = lopdf_doc
+        let d_hl = lopdf_doc
             .get_dictionary(annots[0].as_reference().unwrap())
             .unwrap();
-        assert_eq!(d0.get(b"Subtype").unwrap().as_name().unwrap(), b"Text");
-        assert_eq!(d0.get(b"Name").unwrap().as_name().unwrap(), b"Comment");
-        assert!(d0.get(b"AP").is_ok());
+        assert_eq!(d_hl.get(b"Subtype").unwrap().as_name().unwrap(), b"Highlight");
+        assert!(d_hl.get(b"QuadPoints").is_ok());
 
-        let d1 = lopdf_doc
+        let d_text = lopdf_doc
             .get_dictionary(annots[1].as_reference().unwrap())
             .unwrap();
-        assert_eq!(d1.get(b"Subtype").unwrap().as_name().unwrap(), b"Link");
-        let dest = d1.get(b"Dest").unwrap().as_array().unwrap();
+        assert_eq!(d_text.get(b"Subtype").unwrap().as_name().unwrap(), b"Text");
+        assert_eq!(d_text.get(b"Name").unwrap().as_name().unwrap(), b"Comment");
+        // Verify `/Text` rect strictly wraps ONLY the compact ~10.5pt icon (never the text highlight).
+        let text_rect = d_text.get(b"Rect").unwrap().as_array().unwrap();
+        let num = |o: &Object| match o {
+            Object::Real(v) => *v,
+            Object::Integer(v) => *v as f64,
+            _ => 0.0,
+        };
+        let rw = (num(&text_rect[2]) - num(&text_rect[0])).abs();
+        let rh = (num(&text_rect[3]) - num(&text_rect[1])).abs();
+        assert!(rw <= 18.0 && rh <= 18.0, "compact /Text badge rect must stay icon-only: {rw}x{rh}");
+        assert!(d_text.get(b"AP").is_ok());
+
+        let d_link = lopdf_doc
+            .get_dictionary(annots[2].as_reference().unwrap())
+            .unwrap();
+        assert_eq!(d_link.get(b"Subtype").unwrap().as_name().unwrap(), b"Link");
+        let dest = d_link.get(b"Dest").unwrap().as_array().unwrap();
         assert_eq!(dest[0], Object::Reference(page_ids[1]));
         assert_eq!(dest[1], Object::Name(b"XYZ".to_vec()));
-        assert!(d1.get(b"AP").is_ok());
+        assert!(d_link.get(b"AP").is_ok());
 
-        // Round-trip via FFPDF reload preserves both annotations cleanly.
+        // Round-trip via FFPDF reload merges highlight + badge seamlessly back into the original StickyNote.
         let mut reopened = pdfium.load_pdf_from_byte_vec(saved, None).unwrap();
         let loaded = extract_and_strip_annotations(&mut reopened);
         assert_eq!(loaded.pages.get(&0).unwrap(), &[sticky, link]);
