@@ -81,6 +81,7 @@ pub struct AnnotationOverlay<'a> {
     pub order: &'a PageOrder,
     pub edits: &'a EditState,
     pub hand_tool: bool,
+    pub link_picking: bool,
 }
 
 #[cfg(test)]
@@ -492,9 +493,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 }
                 Drag::None => {
                     if !self.viewer.presenting
-                        && self
-                            .annotations
-                            .is_some_and(|o| o.state.is_multipoint_drawing())
+                        && self.annotations.is_some_and(|o| {
+                            o.state.is_multipoint_drawing() || o.state.has_hover_targets()
+                        })
                         && bounds.contains(*position)
                     {
                         publish(Interaction::Hovered {
@@ -595,10 +596,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
 
         if let Some(overlay) = self.annotations
             && !self.viewer.presenting
-            && overlay.state.mode_open
+            && overlay.link_picking
         {
-            let hit = self
-                .viewer
+            return mouse::Interaction::Crosshair;
+        }
+
+        let make_hit = |overlay: &AnnotationOverlay<'_>| {
+            self.viewer
                 .page_at_screen(position)
                 .map(|(page, rect, page_size)| {
                     let source = overlay.order.source_at(page);
@@ -614,7 +618,14 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                         crop,
                     );
                     crate::annotation::state::make_page_hit(source, view, position)
-                });
+                })
+        };
+
+        if let Some(overlay) = self.annotations
+            && !self.viewer.presenting
+            && overlay.state.mode_open
+        {
+            let hit = make_hit(&overlay);
             let over_text = self.viewer.is_over_text(position);
             if let Some(resolved) = overlay
                 .state
@@ -623,6 +634,15 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 crate::app::native_window::request_tool_cursor(resolved.custom);
                 return resolved.interaction;
             }
+        }
+
+        if let Some(overlay) = self.annotations
+            && !self.viewer.presenting
+            && let Some(hit) = make_hit(&overlay)
+            && (overlay.state.sticky_note_badge_at(hit).is_some()
+                || overlay.state.internal_link_at(hit).is_some())
+        {
+            return mouse::Interaction::Pointer;
         }
 
         if self.viewer.link_at(position).is_some() {

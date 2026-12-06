@@ -333,7 +333,7 @@ fn describe_open_error(error: &PdfiumError) -> String {
     }
 }
 
-fn describe(document: &PdfDocument, id: u64, path: &Path) -> DocInfo {
+pub(super) fn describe(document: &PdfDocument, id: u64, path: &Path) -> DocInfo {
     let pages: Vec<PageSize> = document
         .pages()
         .page_sizes()

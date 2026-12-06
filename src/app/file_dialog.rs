@@ -22,7 +22,10 @@ impl App {
     pub(super) fn show_dialog(&mut self, kind: dialog::Kind) {
         if !matches!(
             kind,
-            dialog::Kind::Settings | dialog::Kind::About | dialog::Kind::HiddenOptions
+            dialog::Kind::Settings
+                | dialog::Kind::About
+                | dialog::Kind::HiddenOptions
+                | dialog::Kind::UnlockPdf
         ) && (self.document_busy()
             || self.tab.opening.is_some()
             || self.document().is_none_or(|doc| doc.pages.is_empty()))
@@ -32,7 +35,12 @@ impl App {
         self.more_open = false;
         self.jobs.next_dialog_serial();
         let mut state = dialog::State::new(kind);
-        if kind == dialog::Kind::Export {
+        if kind == dialog::Kind::UnlockPdf {
+            state.unlock_input = self
+                .document()
+                .map(|doc| doc.path.clone())
+                .filter(|p| !crate::formats::is_image(p));
+        } else if kind == dialog::Kind::Export {
             let prefs = *self.export_prefs();
             state.format = prefs.format;
             state.scale = prefs.scale_for(state.format);
@@ -349,6 +357,13 @@ impl App {
         }) {
             return Task::none();
         }
+        if self
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.kind == dialog::Kind::UnlockPdf)
+        {
+            return self.dialog_unlock_confirm();
+        }
         let Some(doc) = self.document().cloned() else {
             return Task::none();
         };
@@ -616,5 +631,184 @@ impl App {
             kind,
             path: job_path,
         });
+    }
+
+    pub(super) fn dialog_unlock_pick_input(&mut self) -> Task<Message> {
+        let fallback_dir = self
+            .document()
+            .and_then(|d| d.path.parent())
+            .map(PathBuf::from);
+        let Some(dialog) = &mut self.dialog else {
+            return Task::none();
+        };
+        if dialog.kind != dialog::Kind::UnlockPdf || dialog.choosing || dialog.unlock_running {
+            return Task::none();
+        }
+        dialog.choosing = true;
+        let serial = self.jobs.dialog_serial;
+        let lang = self.language;
+        let directory = dialog
+            .unlock_input
+            .as_deref()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from)
+            .or(fallback_dir);
+        Task::perform(
+            async move {
+                let mut picker = rfd::AsyncFileDialog::new()
+                    .set_title(lang.pick("选择需要解密的 PDF", "Choose PDF to Unlock"))
+                    .add_filter(lang.pick("PDF 文档", "PDF Document"), &["pdf"]);
+                if let Some(dir) = directory {
+                    picker = picker.set_directory(dir);
+                }
+                picker.pick_file().await.map(|f| f.path().to_path_buf())
+            },
+            move |path| Message::DialogUnlockInputPicked { serial, path },
+        )
+    }
+
+    pub(super) fn dialog_unlock_input_picked(&mut self, serial: u64, path: Option<PathBuf>) {
+        if serial != self.jobs.dialog_serial {
+            return;
+        }
+        if let Some(dialog) = &mut self.dialog
+            && dialog.kind == dialog::Kind::UnlockPdf
+        {
+            dialog.choosing = false;
+            if let Some(p) = path {
+                dialog.unlock_input = Some(p);
+                dialog.unlock_result = None;
+            }
+        }
+    }
+
+    pub(super) fn dialog_unlock_use_current(&mut self) {
+        let cur = self
+            .document()
+            .map(|d| d.path.clone())
+            .filter(|p| !crate::formats::is_image(p));
+        if let Some(dialog) = &mut self.dialog
+            && dialog.kind == dialog::Kind::UnlockPdf
+            && !dialog.choosing
+            && !dialog.unlock_running
+        {
+            dialog.unlock_input = cur;
+            dialog.unlock_result = None;
+        }
+    }
+
+    fn dialog_unlock_confirm(&mut self) -> Task<Message> {
+        let Some(dialog) = &mut self.dialog else {
+            return Task::none();
+        };
+        if dialog.kind != dialog::Kind::UnlockPdf
+            || dialog.choosing
+            || dialog.unlock_running
+            || self.dialog_motion.to == 0.0
+        {
+            return Task::none();
+        }
+        let Some(input_path) = dialog.unlock_input.clone() else {
+            return Task::none();
+        };
+        if !dialog.unlock_remove_encryption && !dialog.unlock_remove_signatures {
+            return Task::none();
+        }
+        dialog.choosing = true;
+        dialog.unlock_result = None;
+        let serial = self.jobs.dialog_serial;
+        let lang = self.language;
+        let default_name = crate::engine::unlock::default_unlocked_filename(&input_path);
+        let directory = input_path.parent().map(PathBuf::from);
+        Task::perform(
+            async move {
+                let mut picker = rfd::AsyncFileDialog::new()
+                    .set_title(lang.pick("保存解锁后的 PDF", "Save Unlocked PDF"))
+                    .set_file_name(default_name)
+                    .add_filter(lang.pick("PDF 文档", "PDF Document"), &["pdf"]);
+                if let Some(dir) = directory {
+                    picker = picker.set_directory(dir);
+                }
+                picker.save_file().await.map(|f| {
+                    let mut p = f.path().to_path_buf();
+                    if p.extension().is_none() {
+                        p.set_extension("pdf");
+                    }
+                    p
+                })
+            },
+            move |path| Message::DialogUnlockSavePicked { serial, path },
+        )
+    }
+
+    pub(super) fn dialog_unlock_save_picked(
+        &mut self,
+        serial: u64,
+        output_path: Option<PathBuf>,
+    ) -> Task<Message> {
+        if serial != self.jobs.dialog_serial {
+            return Task::none();
+        }
+        let Some(dialog) = &mut self.dialog else {
+            return Task::none();
+        };
+        if dialog.kind != dialog::Kind::UnlockPdf {
+            return Task::none();
+        }
+        dialog.choosing = false;
+        let Some(output_path) = output_path else {
+            return Task::none();
+        };
+        let Some(input_path) = dialog.unlock_input.clone() else {
+            return Task::none();
+        };
+        let opts = crate::engine::unlock::UnlockOptions {
+            input_path,
+            output_path,
+            password: (!dialog.unlock_password.trim().is_empty())
+                .then(|| dialog.unlock_password.clone()),
+            remove_encryption: dialog.unlock_remove_encryption,
+            remove_signatures: dialog.unlock_remove_signatures,
+            remove_signature_appearances: dialog.unlock_remove_signatures
+                && dialog.unlock_remove_sig_appearances,
+        };
+        dialog.unlock_running = true;
+        dialog.unlock_result = None;
+
+        let (tx, rx) = iced::futures::channel::oneshot::channel();
+        let _ = std::thread::Builder::new()
+            .name("ffpdf-unlock".into())
+            .spawn(move || {
+                let res = crate::engine::unlock::unlock_pdf_file(&opts);
+                let _ = tx.send(res);
+            });
+
+        Task::perform(
+            async move {
+                rx.await
+                    .unwrap_or_else(|_| Err("Unlock worker terminated unexpectedly".to_string()))
+            },
+            move |result| Message::DialogUnlockFinished { serial, result },
+        )
+    }
+
+    pub(super) fn dialog_unlock_finished(
+        &mut self,
+        serial: u64,
+        result: Result<crate::engine::unlock::UnlockSummary, String>,
+    ) {
+        if serial != self.jobs.dialog_serial {
+            return;
+        }
+        let toast_msg = result.as_ref().ok().map(|s| s.describe(self.language));
+        if let Some(dialog) = &mut self.dialog
+            && dialog.kind == dialog::Kind::UnlockPdf
+        {
+            dialog.unlock_running = false;
+            dialog.unlock_result = Some(result);
+        }
+        if let Some(msg) = toast_msg {
+            self.notify(msg, Tone::Info);
+        }
     }
 }

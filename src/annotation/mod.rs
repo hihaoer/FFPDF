@@ -19,4 +19,4 @@ pub mod state;
 pub mod tool;
 pub mod ui;
 
-pub use state::{AnnotationMessage, AnnotationState};
+pub use state::{AnnotationMessage, AnnotationState, HoveredInternalLink, HoveredStickyNote};

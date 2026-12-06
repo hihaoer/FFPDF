@@ -26,7 +26,7 @@ use super::geometry::{PaperFrame, VisPoint};
 use super::model::{
     Annotation, RectBorderStyle, Shape, StrokePattern, TextKind, TextMarkupKind,
     layout_text_paragraphs_with_font, margin_note_card_layout, margin_note_leader_geometry,
-    rgba_with_opacity,
+    rgba_with_opacity, sticky_note_badge_rect,
 };
 use super::paths;
 
@@ -158,7 +158,7 @@ pub fn render_annotations_tight_pixmap(
         min_y = min_y.min(tl.y - pad);
         max_x = max_x.max(br.x + pad);
         max_y = max_y.max(br.y + pad);
-        if let Shape::MarginNote { quads, .. } = &ann.shape {
+        if let Shape::MarginNote { quads, .. } | Shape::StickyNote { quads, .. } = &ann.shape {
             for &(qa, qb) in quads {
                 let p0 = pt_tf.norm_to_screen(qa);
                 let p1 = pt_tf.norm_to_screen(qb);
@@ -1051,6 +1051,103 @@ fn draw_single_annotation(
                             text_color,
                         );
                     }
+                }
+            }
+        }
+        Shape::StickyNote { quads, anchor, .. } => {
+            let accent = rgba_with_opacity(style.color, style.opacity);
+            let highlight_fill = Color {
+                a: (0.28 * style.opacity).clamp(0.06, 0.58),
+                ..accent
+            };
+            for (rect, radius) in paths::highlight_quads_screen(quads, tf, unit_px) {
+                if let Some(path) = rounded_rect_skia_path(rect, radius) {
+                    pixmap.fill_path(
+                        &path,
+                        &paint_for(highlight_fill),
+                        FillRule::Winding,
+                        xform,
+                        None,
+                    );
+                }
+            }
+            let badge = sticky_note_badge_rect(*anchor, tf);
+            let shadow_rect = Rectangle::new(
+                Point::new(badge.x, badge.y + (1.2 * unit_px).clamp(0.8, 5.0)),
+                badge.size(),
+            );
+            if let Some(sp) = paths::skia_path(|sink| paths::emit_sticky_note_badge(sink, shadow_rect)) {
+                pixmap.fill_path(
+                    &sp,
+                    &paint_for(Color::from_rgba(0.0, 0.0, 0.0, 0.16 * style.opacity)),
+                    FillRule::Winding,
+                    xform,
+                    None,
+                );
+            }
+            if let Some(bp) = paths::skia_path(|sink| paths::emit_sticky_note_badge(sink, badge)) {
+                pixmap.fill_path(&bp, &paint_for(accent), FillRule::Winding, xform, None);
+                let border_color = Color::from_rgba(
+                    (accent.r * 0.64).clamp(0.0, 1.0),
+                    (accent.g * 0.56).clamp(0.0, 1.0),
+                    (accent.b * 0.40).clamp(0.0, 1.0),
+                    (0.92 * style.opacity).clamp(0.15, 1.0),
+                );
+                let bstroke = Stroke {
+                    width: (1.05 * unit_px).clamp(0.8, 6.0),
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                };
+                pixmap.stroke_path(&bp, &paint_for(border_color), &bstroke, xform, None);
+            }
+            if let Some(lp) = paths::skia_path(|sink| paths::emit_sticky_note_lines(sink, badge)) {
+                let lstroke = Stroke {
+                    width: (1.35 * unit_px).clamp(0.95, 7.0),
+                    line_cap: LineCap::Round,
+                    ..Stroke::default()
+                };
+                pixmap.stroke_path(
+                    &lp,
+                    &paint_for(Color::from_rgba(1.0, 1.0, 1.0, 0.96 * style.opacity)),
+                    &lstroke,
+                    xform,
+                    None,
+                );
+            }
+        }
+        Shape::InternalLink { quads, .. } => {
+            let tint = Color {
+                a: (0.12 * style.opacity).clamp(0.04, 0.32),
+                ..stroke_color
+            };
+            for (rect, radius) in paths::highlight_quads_screen(quads, tf, unit_px) {
+                if let Some(path) = rounded_rect_skia_path(rect, radius) {
+                    pixmap.fill_path(
+                        &path,
+                        &paint_for(tint),
+                        FillRule::Winding,
+                        xform,
+                        None,
+                    );
+                }
+            }
+            let lw = (1.35 * unit_px).max(1.0);
+            let lstroke = Stroke {
+                width: lw,
+                line_cap: LineCap::Round,
+                ..Stroke::default()
+            };
+            for (a, b) in quads {
+                let raw = paths::text_markup_rect_screen(*a, *b, tf);
+                if raw.width < 0.5 || raw.height < 0.5 {
+                    continue;
+                }
+                let y = paths::text_underline_y(raw, unit_px, false);
+                let mut pb = PathBuilder::new();
+                pb.move_to(raw.x, y);
+                pb.line_to(raw.x + raw.width, y);
+                if let Some(path) = pb.finish() {
+                    pixmap.stroke_path(&path, &paint_for(stroke_color), &lstroke, xform, None);
                 }
             }
         }

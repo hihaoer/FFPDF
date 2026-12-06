@@ -13,6 +13,7 @@ pub mod print;
 pub mod raster;
 pub mod table;
 pub mod text;
+pub mod unlock;
 mod worker;
 
 use std::collections::VecDeque;

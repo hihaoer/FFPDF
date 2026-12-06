@@ -10,13 +10,11 @@ use iced::{Color, Point, Rectangle, Size};
 use super::bbox::Handle;
 use super::bubble;
 use super::geometry::{PageView, PaperFrame, VisPoint};
-use super::interaction::{
-    TextEditTarget, bubble_tail_info, live_bubble_edit_rect, type_widget_info,
-};
+use super::interaction::{TextEditTarget, bubble_tail_info, live_bubble_edit_rect};
 use super::model::{
     AnchorSide, Annotation, PageSourceId, RectBorderStyle, Shape, TextKind, TextMarkupKind,
     anchor_point_on_rect, margin_note_card_layout, margin_note_highlight_handles,
-    margin_note_leader_geometry, rgba_with_opacity,
+    margin_note_leader_geometry, rgba_with_opacity, sticky_note_badge_rect,
 };
 use super::paths;
 use super::state::AnnotationState;
@@ -26,7 +24,6 @@ const SELECTION_BLUE: Color = crate::ui::theme::SYSTEM_BLUE_LIGHT;
 /// Keynote/Figma-style callout tail handle amber (`#F59E0B`).
 const TAIL_HANDLE_AMBER: Color = Color::from_rgb(0.961, 0.620, 0.043);
 const HANDLE_SIZE: f32 = 6.5;
-const TYPE_WIDGET_RADIUS: f32 = 4.0;
 
 /// Returns `true` when `source` has at least one annotation, live preview, or
 /// active bubble backdrop to render on screen.
@@ -154,6 +151,10 @@ pub fn draw_page_annotations<'a>(
                         paper,
                         false,
                     );
+                });
+            } else if let TextEditTarget::StickyNote { quads, anchor } = &edit.target {
+                view.with_canvas_transform(frame, |frame, paper| {
+                    draw_sticky_note(frame, quads, *anchor, edit.style, paper);
                 });
             }
         }
@@ -522,11 +523,20 @@ fn draw_selection_overlay_local(
                 }
             }
         }
-        Shape::Highlight { quads, .. } => {
+        Shape::Highlight { quads, .. } | Shape::InternalLink { quads, .. } => {
             let unit_px = tf.stroke_px(1.0);
             for (rect, radius) in paths::highlight_quads_screen(quads, tf, unit_px) {
                 frame.stroke(&rounded_rect_path(rect, radius), outline_stroke);
             }
+        }
+        Shape::StickyNote { anchor, .. } => {
+            let badge = sticky_note_badge_rect(*anchor, tf);
+            let pad = 2.5;
+            let outline = Rectangle::new(
+                Point::new(badge.x - pad, badge.y - pad),
+                Size::new(badge.width + pad * 2.0, badge.height + pad * 2.0),
+            );
+            frame.stroke(&rounded_rect_path(outline, 4.0), outline_stroke);
         }
         Shape::Text { .. } => {
             let _ = allow_point_text_box;
@@ -534,27 +544,6 @@ fn draw_selection_overlay_local(
             // Always expose all 8 surrounding resize handles (PowerPoint-style)
             // so both clicked and dragged text boxes can be widened/tallened freely.
             draw_eight_handle_box(frame, bounds, tf, outline_stroke);
-            // VectorCraft `typewidget.rs`: hollow circle for Point Type, filled blue for Area Type.
-            if let Some((widget_vis, is_area)) = type_widget_info(ann, tf, page_points) {
-                let edge_mid = tf.vis_to_screen(VisPoint::new(bounds.x1, bounds.center().y));
-                let center = tf.vis_to_screen(widget_vis);
-                frame.stroke(&Path::line(edge_mid, center), outline_stroke);
-                let circle = Path::circle(center, TYPE_WIDGET_RADIUS);
-                frame.fill(
-                    &circle,
-                    if is_area {
-                        SELECTION_BLUE
-                    } else {
-                        Color::WHITE
-                    },
-                );
-                frame.stroke(
-                    &circle,
-                    Stroke::default()
-                        .with_width(1.25)
-                        .with_color(SELECTION_BLUE),
-                );
-            }
         }
         Shape::Bubble { .. } => {
             let bounds = ann.visual_bounds(tf, page_points);
@@ -1211,7 +1200,95 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
                 true,
             );
         }
+        Shape::StickyNote { quads, anchor, .. } => {
+            draw_sticky_note(frame, quads, *anchor, style, tf);
+        }
+        Shape::InternalLink { quads, .. } => {
+            let tint = Color {
+                a: (0.12 * style.opacity).clamp(0.04, 0.32),
+                ..stroke_color
+            };
+            for (rect, radius) in paths::highlight_quads_screen(quads, tf, unit_px) {
+                if rect.width < 0.5 || rect.height < 0.5 {
+                    continue;
+                }
+                frame.fill(&rounded_rect_path(rect, radius), tint);
+            }
+            let line_w = (1.35 * unit_px).max(1.0);
+            for (a, b) in quads {
+                let raw = paths::text_markup_rect_screen(*a, *b, tf);
+                if raw.width < 0.5 || raw.height < 0.5 {
+                    continue;
+                }
+                let y = paths::text_underline_y(raw, unit_px, false);
+                frame.stroke(
+                    &Path::line(Point::new(raw.x, y), Point::new(raw.x + raw.width, y)),
+                    Stroke::default()
+                        .with_width(line_w)
+                        .with_color(stroke_color)
+                        .with_line_cap(LineCap::Round),
+                );
+            }
+        }
     }
+}
+
+fn draw_sticky_note(
+    frame: &mut Frame,
+    quads: &[(super::geometry::NormPoint, super::geometry::NormPoint)],
+    anchor: super::geometry::NormPoint,
+    style: super::model::AnnotationStyle,
+    tf: PaperFrame,
+) {
+    let unit_px = tf.stroke_px(1.0);
+    let accent = rgba_with_opacity(style.color, style.opacity);
+    let highlight_fill = Color {
+        a: (0.28 * style.opacity).clamp(0.06, 0.58),
+        ..accent
+    };
+    for (rect, radius) in paths::highlight_quads_screen(quads, tf, unit_px) {
+        if rect.width >= 0.5 && rect.height >= 0.5 {
+            frame.fill(&rounded_rect_path(rect, radius), highlight_fill);
+        }
+    }
+
+    let badge = sticky_note_badge_rect(anchor, tf);
+    let shadow_offset = (1.2 * unit_px).clamp(0.8, 3.0);
+    let shadow_rect = Rectangle::new(
+        Point::new(badge.x, badge.y + shadow_offset),
+        badge.size(),
+    );
+    let shadow_path = paths::canvas_path(|sink| paths::emit_sticky_note_badge(sink, shadow_rect));
+    frame.fill(
+        &shadow_path,
+        Color::from_rgba(0.0, 0.0, 0.0, 0.16 * style.opacity),
+    );
+
+    let body_path = paths::canvas_path(|sink| paths::emit_sticky_note_badge(sink, badge));
+    frame.fill(&body_path, accent);
+
+    let border_color = Color::from_rgba(
+        (accent.r * 0.64).clamp(0.0, 1.0),
+        (accent.g * 0.56).clamp(0.0, 1.0),
+        (accent.b * 0.40).clamp(0.0, 1.0),
+        (0.92 * style.opacity).clamp(0.15, 1.0),
+    );
+    frame.stroke(
+        &body_path,
+        Stroke::default()
+            .with_width((1.05 * unit_px).clamp(0.8, 3.0))
+            .with_color(border_color)
+            .with_line_join(LineJoin::Round),
+    );
+
+    let lines_path = paths::canvas_path(|sink| paths::emit_sticky_note_lines(sink, badge));
+    frame.stroke(
+        &lines_path,
+        Stroke::default()
+            .with_width((1.35 * unit_px).clamp(0.95, 3.5))
+            .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.96 * style.opacity))
+            .with_line_cap(LineCap::Round),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

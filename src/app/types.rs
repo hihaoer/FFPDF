@@ -144,6 +144,19 @@ pub(super) struct PendingMarginNote {
     pub(super) prev_scroll_y: f64,
 }
 
+/// Active target-picking session for creating or re-targeting a [`crate::annotation::model::Shape::InternalLink`].
+#[derive(Debug, Clone)]
+pub struct PendingInternalLinkPick {
+    pub source: u32,
+    pub quads: Vec<(
+        crate::annotation::geometry::NormPoint,
+        crate::annotation::geometry::NormPoint,
+    )>,
+    pub editing_id: Option<crate::annotation::model::AnnotationId>,
+    pub return_slot: u32,
+    pub return_scroll_y: f64,
+}
+
 pub(super) struct PendingEdit {
     pub(super) request: u64,
     pub(super) doc: u64,
@@ -221,6 +234,7 @@ pub enum Message {
     Viewer(Interaction),
     Annotation(AnnotationMessage),
     ContextMenuAction(crate::ui::context_menu::Action),
+    CancelLinkPick,
     ToggleHandTool,
     SetView(ViewMode),
     SetReadingLayout(bool),
@@ -382,6 +396,26 @@ pub enum Message {
         path: Option<PathBuf>,
     },
     Compact,
+    ShowUnlockDialog,
+    DialogUnlockPickInput,
+    DialogUnlockInputPicked {
+        serial: u64,
+        path: Option<PathBuf>,
+    },
+    DialogUnlockUseCurrent,
+    DialogUnlockPassword(String),
+    DialogUnlockToggleEncryption(bool),
+    DialogUnlockToggleSignatures(bool),
+    DialogUnlockToggleSigAppearances(bool),
+    DialogUnlockSavePicked {
+        serial: u64,
+        path: Option<PathBuf>,
+    },
+    DialogUnlockFinished {
+        serial: u64,
+        result: Result<crate::engine::unlock::UnlockSummary, String>,
+    },
+    DialogUnlockOpenOutput(PathBuf),
     DialogClose,
     LeaveChoice(LeaveChoice),
     DialogIgnore,

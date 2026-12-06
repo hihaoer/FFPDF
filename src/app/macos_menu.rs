@@ -26,6 +26,7 @@ pub enum MenuCommand {
     CloseDocument,
     Export,
     Compact,
+    UnlockPdf,
     Print,
     Undo,
     Redo,
@@ -68,6 +69,7 @@ impl MenuCommand {
             Self::CloseDocument => Some(Message::CloseDocument),
             Self::Export => Some(Message::Export),
             Self::Compact => Some(Message::Compact),
+            Self::UnlockPdf => Some(Message::ShowUnlockDialog),
             Self::Print => Some(Message::Print),
             Self::Undo => Some(Message::Undo),
             Self::Redo => Some(Message::Redo),
@@ -109,6 +111,7 @@ impl MenuCommand {
             Self::Compact => 15,
             Self::Print => 16,
             Self::ClearRecent => 17,
+            Self::UnlockPdf => 18,
             Self::Undo => 20,
             Self::Redo => 21,
             Self::Find => 22,
@@ -154,6 +157,7 @@ impl MenuCommand {
             15 => Self::Compact,
             16 => Self::Print,
             17 => Self::ClearRecent,
+            18 => Self::UnlockPdf,
             20 => Self::Undo,
             21 => Self::Redo,
             22 => Self::Find,
@@ -214,7 +218,7 @@ pub(crate) fn item_enabled(cmd: MenuCommand, state: &MenuState) -> bool {
     match cmd {
         MenuCommand::About | MenuCommand::Settings => !state.presenting,
         MenuCommand::Quit => true,
-        MenuCommand::Open => interactive && !state.busy,
+        MenuCommand::Open | MenuCommand::UnlockPdf => interactive && !state.busy,
         MenuCommand::OpenRecent(index) => {
             interactive && !state.busy && index < state.recent_files.len()
         }
@@ -287,6 +291,7 @@ pub(crate) struct MenuLabels {
     pub close_document: &'static str,
     pub export: &'static str,
     pub compact: &'static str,
+    pub unlock_pdf: &'static str,
     pub print: &'static str,
 
     pub edit: &'static str,
@@ -344,6 +349,7 @@ pub(crate) fn labels(language: Language) -> MenuLabels {
         close_document: language.pick("关闭当前文档", "Close Document"),
         export: language.pick("导出…", "Export…"),
         compact: language.pick("压缩 PDF…", "Compress PDF…"),
+        unlock_pdf: language.pick("PDF 解密与去限制…", "Unlock & Strip Restrictions…"),
         print: language.pick("打印…", "Print…"),
 
         edit: language.pick("编辑", "Edit"),
@@ -1001,6 +1007,14 @@ mod platform {
                 MenuCommand::Export,
             );
             add_command_item(file_menu, target, l.compact, "", 0, MenuCommand::Compact);
+            add_command_item(
+                file_menu,
+                target,
+                l.unlock_pdf,
+                "",
+                0,
+                MenuCommand::UnlockPdf,
+            );
             add_separator(file_menu);
             add_command_item(
                 file_menu,
@@ -1526,6 +1540,7 @@ mod tests {
             MenuCommand::CloseDocument,
             MenuCommand::Export,
             MenuCommand::Compact,
+            MenuCommand::UnlockPdf,
             MenuCommand::Print,
             MenuCommand::Undo,
             MenuCommand::Redo,

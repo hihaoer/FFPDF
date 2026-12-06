@@ -134,6 +134,10 @@ pub enum TextEditTarget {
         highlight_side: AnchorSide,
         box_side: AnchorSide,
     },
+    StickyNote {
+        quads: Vec<(NormPoint, NormPoint)>,
+        anchor: NormPoint,
+    },
 }
 
 /// Active inline native-IME multiline text editing session mounted above the page canvas.
@@ -371,6 +375,7 @@ pub enum ActiveDrag {
 
 /// Position and kind of VectorCraft's Point/Area Type conversion widget circle
 /// beside the right edge of a selected text box (`typewidget.rs`).
+#[allow(dead_code)]
 pub fn type_widget_info(
     ann: &Annotation,
     tf: PaperFrame,
@@ -388,6 +393,7 @@ pub fn type_widget_info(
 }
 
 /// Returns `true` when `point` hits the selected text object's Point/Area conversion widget.
+#[allow(dead_code)]
 pub fn hit_type_widget(
     ann: &Annotation,
     point: VisPoint,
@@ -620,7 +626,7 @@ pub fn hit_selection_handle(
         | Shape::Freehand { .. }
         | Shape::Bubble { .. }
         | Shape::Image { .. } => bbox::hit_handle(bounds, local_point, tol).map(SelectionHandle::Box),
-        Shape::Highlight { .. } => None,
+        Shape::Highlight { .. } | Shape::StickyNote { .. } | Shape::InternalLink { .. } => None,
     };
     if direct.is_some() {
         return direct;

@@ -42,6 +42,17 @@ pub enum ContextMenu {
         source: PageSourceId,
         id: AnnotationId,
     },
+    StickyNote {
+        window_at: Point,
+        source: PageSourceId,
+        id: AnnotationId,
+    },
+    InternalLink {
+        window_at: Point,
+        source: PageSourceId,
+        id: AnnotationId,
+        quads: Vec<(NormPoint, NormPoint)>,
+    },
     SidebarPage {
         window_at: Point,
         anchor_slot: u32,
@@ -65,13 +76,16 @@ pub enum ContextMenu {
 pub enum Action {
     Copy,
     AddNote,
+    AddStickyNote,
+    AddInternalLink,
     Highlight([f32; 4]),
     ClearHighlight,
     Underline,
     Squiggly,
     Strikeout,
     AddOutline,
-    SearchWeb,
+    EditStickyNote,
+    EditInternalLink,
     ReorderAnnotation(LayerAction),
     DeleteAnnotation,
     ExportPages,
@@ -87,17 +101,6 @@ pub enum Action {
     Close,
 }
 
-fn truncate_preview(text: &str, max_chars: usize) -> String {
-    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = flat.chars();
-    let head: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{head}…")
-    } else {
-        head
-    }
-}
-
 pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Element<'a, Message> {
     let palette = app.palette;
     let lang = app.language;
@@ -106,7 +109,6 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
     {
         ContextMenu::TextSelection {
             window_at,
-            selected_text,
             has_overlapping_markup,
             ..
         } => {
@@ -207,17 +209,6 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
 
             let highlight_row = container(swatch_row).padding([5, 9]).width(Fill);
 
-            let trimmed = selected_text.trim();
-            let search_label = if trimmed.is_empty() {
-                lang.pick("网页搜索", "Search Web").to_string()
-            } else {
-                let snippet = truncate_preview(trimmed, 16);
-                match lang {
-                    crate::i18n::Language::Zh => format!("网页搜索 “{snippet}”"),
-                    crate::i18n::Language::En => format!("Search Web \"{snippet}\""),
-                }
-            };
-
             let items = column![
                 row_action(
                     lang.pick("复制", "Copy"),
@@ -230,6 +221,18 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                     lang.pick("增加批注", "Add Note"),
                     "",
                     Some(Action::AddNote),
+                    palette,
+                ),
+                row_action(
+                    lang.pick("添加附注", "Add Sticky Note"),
+                    "",
+                    Some(Action::AddStickyNote),
+                    palette,
+                ),
+                row_action(
+                    lang.pick("添加链接跳转…", "Add Link Jump…"),
+                    "",
+                    Some(Action::AddInternalLink),
                     palette,
                 ),
                 highlight_row,
@@ -258,13 +261,6 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                     Some(Action::AddOutline),
                     palette,
                 ),
-                rule(),
-                row_action_owned(
-                    search_label,
-                    "",
-                    (!trimmed.is_empty()).then_some(Action::SearchWeb),
-                    palette,
-                ),
             ]
             .spacing(2)
             .width(WIDTH);
@@ -273,7 +269,55 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                 .padding(6)
                 .style(move |_| theme::popover(palette))
                 .into();
-            (*window_at, WIDTH + 12.0, 298.0, card)
+            (*window_at, WIDTH + 12.0, 326.0, card)
+        }
+        ContextMenu::StickyNote { window_at, .. } => {
+            const WIDTH: f32 = 188.0;
+            let items = column![
+                row_action(
+                    lang.pick("编辑附注", "Edit Sticky Note"),
+                    "",
+                    Some(Action::EditStickyNote),
+                    palette,
+                ),
+                row_action(
+                    lang.pick("删除附注", "Delete Sticky Note"),
+                    "",
+                    Some(Action::DeleteAnnotation),
+                    palette,
+                ),
+            ]
+            .spacing(2)
+            .width(WIDTH);
+            let card = container(items)
+                .padding(6)
+                .style(move |_| theme::popover(palette))
+                .into();
+            (*window_at, WIDTH + 12.0, 76.0, card)
+        }
+        ContextMenu::InternalLink { window_at, .. } => {
+            const WIDTH: f32 = 204.0;
+            let items = column![
+                row_action(
+                    lang.pick("修改跳转目标…", "Change Link Target…"),
+                    "",
+                    Some(Action::EditInternalLink),
+                    palette,
+                ),
+                row_action(
+                    lang.pick("删除链接", "Delete Link"),
+                    "",
+                    Some(Action::DeleteAnnotation),
+                    palette,
+                ),
+            ]
+            .spacing(2)
+            .width(WIDTH);
+            let card = container(items)
+                .padding(6)
+                .style(move |_| theme::popover(palette))
+                .into();
+            (*window_at, WIDTH + 12.0, 76.0, card)
         }
         ContextMenu::Annotation { window_at, .. } => {
             const WIDTH: f32 = 212.0;

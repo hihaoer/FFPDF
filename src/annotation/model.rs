@@ -481,6 +481,46 @@ impl AnnotationStyle {
             font_family: FontChoice::DEFAULT,
         }
     }
+
+    pub fn default_sticky_note() -> Self {
+        Self {
+            color: [0.97, 0.74, 0.12, 1.0], // Acrobat-style warm note gold
+            stroke_width: 1.2,
+            opacity: 1.0,
+            fill_enabled: true,
+            fill_color: [1.0, 0.985, 0.90, 1.0],
+            font_size: 12.0,
+            line_height: 1.4,
+            paragraph_spacing: 1.8,
+            corner_radius: 6.0,
+            stroke_pattern: StrokePattern::Solid,
+            dash_scale: 1.0,
+            rect_border: RectBorderStyle::Normal,
+            start_cap: EndpointStyle::None,
+            end_cap: EndpointStyle::Triangle,
+            font_family: FontChoice::DEFAULT,
+        }
+    }
+
+    pub fn default_internal_link() -> Self {
+        Self {
+            color: [0.04, 0.42, 0.88, 1.0], // Crisp hyperlink blue (#0A6BE0)
+            stroke_width: 1.35,
+            opacity: 1.0,
+            fill_enabled: false,
+            fill_color: [0.04, 0.42, 0.88, 1.0],
+            font_size: 12.0,
+            line_height: DEFAULT_TEXT_LINE_HEIGHT,
+            paragraph_spacing: DEFAULT_TEXT_PARAGRAPH_SPACING,
+            corner_radius: 2.0,
+            stroke_pattern: StrokePattern::Solid,
+            dash_scale: 1.0,
+            rect_border: RectBorderStyle::Normal,
+            start_cap: EndpointStyle::None,
+            end_cap: EndpointStyle::Triangle,
+            font_family: FontChoice::DEFAULT,
+        }
+    }
 }
 
 /// Illustrator / VectorCraft text object kind:
@@ -589,6 +629,34 @@ pub enum Shape {
         #[serde(default)]
         box_side: AnchorSide,
     },
+    /// Adobe Acrobat-style compact sticky note: softly highlights source `quads`
+    /// and places a draggable note icon at `anchor` without widening the page.
+    StickyNote {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        quads: Vec<(NormPoint, NormPoint)>,
+        anchor: NormPoint,
+        content: String,
+    },
+    /// In-document text hyperlink: tints and underlines source `quads` in link blue
+    /// and smoothly jumps to `(target_source, target_top_norm)` on click.
+    InternalLink {
+        quads: Vec<(NormPoint, NormPoint)>,
+        target_source: PageSourceId,
+        target_top_norm: f32,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        target_label: String,
+    },
+}
+
+/// Computes the screen-space icon rectangle for a collapsed [`Shape::StickyNote`] badge
+/// centered around `anchor` (17pt × 17pt at 72 DPI, scaling smoothly with zoom/DPI).
+pub fn sticky_note_badge_rect(anchor: NormPoint, tf: PaperFrame) -> iced::Rectangle {
+    let center = tf.norm_to_screen(anchor);
+    let side = tf.stroke_px(17.0).max(11.0);
+    iced::Rectangle::new(
+        iced::Point::new(center.x - side * 0.5, center.y - side * 0.5),
+        Size::new(side, side),
+    )
 }
 
 /// Attachment side for a [`Shape::MarginNote`] leader line endpoint on either
@@ -1154,6 +1222,8 @@ impl Annotation {
                 | Shape::Arrow { .. }
                 | Shape::Highlight { .. }
                 | Shape::MarginNote { .. }
+                | Shape::StickyNote { .. }
+                | Shape::InternalLink { .. }
         )
     }
 
@@ -1193,6 +1263,8 @@ impl Annotation {
             Shape::Text { .. } => ToolId::Text,
             Shape::Bubble { .. } => ToolId::Bubble,
             Shape::MarginNote { .. } => ToolId::Bubble,
+            Shape::StickyNote { .. } => ToolId::Bubble,
+            Shape::InternalLink { .. } => ToolId::Highlight,
             Shape::Image { .. } => ToolId::Select,
         }
     }
@@ -1368,6 +1440,31 @@ impl Annotation {
                     tf.screen_to_vis(iced::Point::new(card.x + card.width, card.y + card.height));
                 VisRect::from_points(tl, br)
             }
+            Shape::StickyNote { anchor, .. } => {
+                let badge = sticky_note_badge_rect(*anchor, tf);
+                let tl = tf.screen_to_vis(badge.position());
+                let br = tf.screen_to_vis(iced::Point::new(
+                    badge.x + badge.width,
+                    badge.y + badge.height,
+                ));
+                VisRect::from_points(tl, br)
+            }
+            Shape::InternalLink { quads, .. } => {
+                let mut iter = quads
+                    .iter()
+                    .flat_map(|(a, b)| [tf.norm_to_vis(*a), tf.norm_to_vis(*b)]);
+                let Some(first) = iter.next() else {
+                    return VisRect::default();
+                };
+                let mut r = VisRect::new(first.x, first.y, first.x, first.y);
+                for pt in iter {
+                    r.x0 = r.x0.min(pt.x);
+                    r.y0 = r.y0.min(pt.y);
+                    r.x1 = r.x1.max(pt.x);
+                    r.y1 = r.y1.max(pt.y);
+                }
+                r
+            }
         }
     }
 
@@ -1519,7 +1616,9 @@ impl Annotation {
             Shape::Line { .. }
             | Shape::Arrow { .. }
             | Shape::Highlight { .. }
-            | Shape::MarginNote { .. } => unreachable!(),
+            | Shape::MarginNote { .. }
+            | Shape::StickyNote { .. }
+            | Shape::InternalLink { .. } => unreachable!(),
         };
 
         Self {
@@ -1693,6 +1792,26 @@ impl Annotation {
                     box_side: *box_side,
                 }
             }
+            Shape::StickyNote {
+                quads,
+                anchor,
+                content,
+            } => Shape::StickyNote {
+                quads: quads.clone(),
+                anchor: map(*anchor),
+                content: content.clone(),
+            },
+            Shape::InternalLink {
+                quads,
+                target_source,
+                target_top_norm,
+                target_label,
+            } => Shape::InternalLink {
+                quads: quads.iter().map(|(a, b)| (map(*a), map(*b))).collect(),
+                target_source: *target_source,
+                target_top_norm: *target_top_norm,
+                target_label: target_label.clone(),
+            },
         };
         Self {
             id: self.id,
@@ -1837,6 +1956,29 @@ impl Annotation {
                     box_side: *box_side,
                 }
             }
+            Shape::StickyNote {
+                quads,
+                anchor,
+                content,
+            } => Shape::StickyNote {
+                quads: quads.clone(),
+                anchor: map_pt(*anchor),
+                content: content.clone(),
+            },
+            Shape::InternalLink {
+                quads,
+                target_source,
+                target_top_norm,
+                target_label,
+            } => Shape::InternalLink {
+                quads: quads
+                    .iter()
+                    .map(|(a, b)| (map_pt(*a), map_pt(*b)))
+                    .collect(),
+                target_source: *target_source,
+                target_top_norm: *target_top_norm,
+                target_label: target_label.clone(),
+            },
         };
         Self {
             id: self.id,
@@ -1901,7 +2043,10 @@ impl Annotation {
                 Shape::Text { .. } | Shape::Bubble { .. } | Shape::MarginNote { .. } => {
                     out.style.font_size = (out.style.font_size * factor).clamp(6.0, 240.0);
                 }
-                Shape::Highlight { .. } | Shape::Image { .. } => {}
+                Shape::Highlight { .. }
+                | Shape::Image { .. }
+                | Shape::StickyNote { .. }
+                | Shape::InternalLink { .. } => {}
             }
         }
         out
@@ -2023,6 +2168,32 @@ impl Annotation {
                     highlight_side: highlight_side.rotated_cw(turns),
                     box_side: box_side.rotated_cw(turns),
                 },
+                Shape::StickyNote {
+                    quads,
+                    anchor,
+                    content,
+                } => Shape::StickyNote {
+                    quads: quads
+                        .iter()
+                        .map(|(a, b)| (map_norm(*a), map_norm(*b)))
+                        .collect(),
+                    anchor: map_norm(*anchor),
+                    content: content.clone(),
+                },
+                Shape::InternalLink {
+                    quads,
+                    target_source,
+                    target_top_norm,
+                    target_label,
+                } => Shape::InternalLink {
+                    quads: quads
+                        .iter()
+                        .map(|(a, b)| (map_norm(*a), map_norm(*b)))
+                        .collect(),
+                    target_source: *target_source,
+                    target_top_norm: *target_top_norm,
+                    target_label: target_label.clone(),
+                },
                 Shape::Text { .. } | Shape::Bubble { .. } => unreachable!(),
             };
             return Self {
@@ -2141,7 +2312,9 @@ impl Annotation {
             Shape::Line { .. }
             | Shape::Arrow { .. }
             | Shape::Highlight { .. }
-            | Shape::MarginNote { .. } => unreachable!(),
+            | Shape::MarginNote { .. }
+            | Shape::StickyNote { .. }
+            | Shape::InternalLink { .. } => unreachable!(),
         };
 
         Self {

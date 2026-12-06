@@ -44,6 +44,9 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
         return None;
     }
     let edit = app.tab.annotation.active_text_edit()?;
+    if matches!(edit.target, TextEditTarget::StickyNote { .. }) {
+        return sticky_note_editor_overlay(app, edit, size);
+    }
     let (pos, area_size, font_px) = app.annotation_text_overlay_layout(size)?;
     let lang = app.language;
     let is_bubble = matches!(edit.target, TextEditTarget::Bubble { .. });
@@ -277,6 +280,562 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
         });
 
     Some(stack![editor_layer, bar_layer].width(Fill).height(Fill).into())
+}
+
+/// Renders an Adobe Acrobat-style floating sticky-note editor card anchored next
+/// to the collapsed note badge, supporting Markdown, LaTeX, font choice, and delete.
+fn sticky_note_editor_overlay<'a>(
+    app: &'a App,
+    edit: &'a super::interaction::ActiveTextEdit,
+    size: Size,
+) -> Option<Element<'a, Message>> {
+    let TextEditTarget::StickyNote { anchor, .. } = &edit.target else {
+        return None;
+    };
+    let view = app.annotation_page_view(edit.source)?;
+    let insets = if app.immersive {
+        Padding::ZERO
+    } else {
+        app.reader_insets_at(size.width)
+    };
+    let paper = view.paper_frame();
+    let badge_paper = super::model::sticky_note_badge_rect(*anchor, paper);
+    let badge_tl = view.paper_screen_to_screen(badge_paper.position());
+    let badge_br = view.paper_screen_to_screen(Point::new(
+        badge_paper.x + badge_paper.width,
+        badge_paper.y + badge_paper.height,
+    ));
+    let badge_right = insets.left + badge_tl.x.max(badge_br.x);
+    let badge_left = insets.left + badge_tl.x.min(badge_br.x);
+    let badge_top = insets.top + badge_tl.y.min(badge_br.y);
+
+    let palette = app.palette;
+    let lang = app.language;
+    const CARD_W: f32 = 292.0;
+    const HEADER_H: f32 = 34.0;
+    const FOOTER_H: f32 = 22.0;
+    const GAP: f32 = 10.0;
+
+    let font_px = edit.style.font_size.clamp(11.0, 20.0);
+    let raw_text = edit.content.text();
+    let measured = measure_plain_text_px_with_font(
+        &raw_text,
+        font_px,
+        CARD_W - 24.0,
+        1.4,
+        1.4,
+        edit.style.font_family,
+    );
+    let body_h = (measured.height + font_px * 1.1).clamp(84.0, 240.0);
+    let total_h = HEADER_H + body_h + FOOTER_H + 16.0;
+
+    let left = if badge_right + GAP + CARD_W <= size.width - 12.0 {
+        badge_right + GAP
+    } else if badge_left - GAP - CARD_W >= 12.0 {
+        badge_left - GAP - CARD_W
+    } else {
+        (size.width - CARD_W - 12.0).max(12.0)
+    };
+    let top = badge_top
+        .clamp(insets.top + 8.0, (size.height - total_h - 12.0).max(insets.top + 8.0));
+
+    let accent = rgba_to_color(edit.style.color);
+    let header_bg = Color::from_rgba(
+        (0.90 + accent.r * 0.10).min(1.0),
+        (0.86 + accent.g * 0.12).min(1.0),
+        (0.68 + accent.b * 0.14).min(1.0),
+        1.0,
+    );
+    let body_bg = Color::from_rgb(1.0, 0.992, 0.955);
+    let card_border = Color::from_rgba(
+        (accent.r * 0.72).clamp(0.0, 1.0),
+        (accent.g * 0.62).clamp(0.0, 1.0),
+        (accent.b * 0.35).clamp(0.0, 1.0),
+        0.55,
+    );
+    let dark_ink = Color::from_rgb(0.14, 0.15, 0.17);
+    let muted_ink = Color::from_rgba(0.28, 0.26, 0.22, 0.72);
+
+    let font_picker = pick_list(available_font_choices(), Some(edit.style.font_family), |family| {
+        Message::Annotation(AnnotationMessage::SetFontFamily(family))
+    })
+    .text_size(11.0)
+    .padding([2, 6])
+    .width(108.0)
+    .style(move |_, status| theme::pick_list(palette, status))
+    .menu_style(move |_| theme::pick_list_menu(palette));
+
+    let delete_btn = button(
+        text(lang.pick("删除", "Delete"))
+            .size(11.0)
+            .color(Color::from_rgb(0.75, 0.18, 0.18)),
+    )
+    .padding([3, 7])
+    .on_press(Message::Annotation(AnnotationMessage::DeleteActiveTextEdit))
+    .style(move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(
+                if hovered {
+                    Color::from_rgba(0.86, 0.22, 0.22, 0.14)
+                } else {
+                    Color::TRANSPARENT
+                }
+                .into(),
+            ),
+            border: Border {
+                radius: border::radius(5.0),
+                ..Border::default()
+            },
+            ..button::Style::default()
+        }
+    });
+
+    let done_btn = button(
+        text(lang.pick("完成", "Done"))
+            .size(11.0)
+            .color(palette.on_accent),
+    )
+    .padding([3, 9])
+    .on_press(Message::Annotation(AnnotationMessage::TextEditSubmit))
+    .style(move |_, status| theme::primary_button(palette, status));
+
+    let dot = container(space().width(9).height(9)).style(move |_| container::Style {
+        background: Some(accent.into()),
+        border: Border {
+            color: card_border,
+            width: 1.0,
+            radius: border::radius(5.0),
+        },
+        ..container::Style::default()
+    });
+
+    let header = container(
+        row![
+            dot,
+            text(lang.pick("附注", "Sticky Note"))
+                .size(12.0)
+                .font(FontChoice::DEFAULT.to_iced_strong())
+                .color(dark_ink),
+            space().width(Fill),
+            font_picker,
+            delete_btn,
+            done_btn,
+        ]
+        .spacing(5)
+        .align_y(Center),
+    )
+    .width(Fill)
+    .padding([6, 10])
+    .style(move |_| container::Style {
+        background: Some(header_bg.into()),
+        border: Border {
+            radius: border::Radius {
+                top_left: 9.0,
+                top_right: 9.0,
+                bottom_right: 0.0,
+                bottom_left: 0.0,
+            },
+            ..Border::default()
+        },
+        ..container::Style::default()
+    });
+
+    let field = text_editor(&edit.content)
+        .id(AnnotationState::TEXT_FIELD)
+        .placeholder(lang.pick(
+            "输入附注内容（支持 Markdown 与 $LaTeX$）",
+            "Write sticky note (Markdown & $LaTeX$)",
+        ))
+        .on_action(|action| Message::Annotation(AnnotationMessage::TextEditAction(action)))
+        .key_binding(|key_press| {
+            if key_press.modifiers.command()
+                && matches!(
+                    key_press.key.as_ref(),
+                    keyboard::Key::Named(keyboard::key::Named::Enter)
+                )
+            {
+                return Some(text_editor::Binding::Custom(Message::Annotation(
+                    AnnotationMessage::TextEditSubmit,
+                )));
+            }
+            text_editor::Binding::from_key_press(key_press)
+        })
+        .size(font_px)
+        .line_height(text::LineHeight::Relative(1.4))
+        .font(edit.style.font_family.to_iced_font())
+        .wrapping(text::Wrapping::WordOrGlyph)
+        .padding([8, 10])
+        .width(CARD_W)
+        .height(Length::Fixed(body_h))
+        .style(move |_, _| text_editor::Style {
+            background: body_bg.into(),
+            border: Border::default(),
+            placeholder: muted_ink,
+            value: dark_ink,
+            selection: palette.selection,
+        });
+
+    let footer = container(
+        text(lang.pick(
+            "支持 Markdown / $LaTeX$ · Ctrl+Enter 保存",
+            "Markdown / $LaTeX$ · Ctrl+Enter to save",
+        ))
+        .size(10.5)
+        .color(muted_ink),
+    )
+    .width(Fill)
+    .padding([4, 10])
+    .style(move |_| container::Style {
+        background: Some(body_bg.into()),
+        border: Border {
+            radius: border::Radius {
+                top_left: 0.0,
+                top_right: 0.0,
+                bottom_right: 9.0,
+                bottom_left: 9.0,
+            },
+            ..Border::default()
+        },
+        ..container::Style::default()
+    });
+
+    let card = container(column![header, field, footer].width(CARD_W))
+        .style(move |_| container::Style {
+            background: Some(body_bg.into()),
+            border: Border {
+                color: card_border,
+                width: 1.0,
+                radius: border::radius(10.0),
+            },
+            shadow: iced::Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.22),
+                offset: Vector::new(0.0, 6.0),
+                blur_radius: 18.0,
+            },
+            ..container::Style::default()
+        });
+
+    let wrapped =
+        mouse_area(card).on_press(Message::Annotation(AnnotationMessage::SurfaceCaptured));
+
+    Some(
+        container(wrapped)
+            .width(Fill)
+            .height(Fill)
+            .align_x(iced::Left)
+            .align_y(iced::Top)
+            .padding(Padding {
+                top,
+                left,
+                right: 0.0,
+                bottom: 0.0,
+            })
+            .into(),
+    )
+}
+
+/// Renders lightweight non-blocking reader-mode hover overlays:
+/// - Sticky note rich preview card (with Markdown & LaTeX rendering);
+/// - Internal link destination tooltip pill.
+pub fn hover_overlays<'a>(app: &'a App, size: Size) -> Option<Element<'a, Message>> {
+    if app.immersive
+        || app.presenting()
+        || app.tab.view_mode != ViewMode::Reader
+        || app.context_menu.is_some()
+        || app.dialog.is_some()
+        || app.tab.annotation.is_text_editing()
+        || app.pending_link_pick.is_some()
+    {
+        return None;
+    }
+    let insets = app.reader_insets_at(size.width);
+    let lang = app.language;
+    let palette = app.palette;
+
+    if let Some(hovered) = &app.hovered_sticky {
+        const MAX_W: f32 = 280.0;
+        const PAD_X: f32 = 12.0;
+        const PAD_Y: f32 = 10.0;
+        let font_px = hovered.style.font_size.clamp(11.5, 16.0);
+        let content_str = hovered.content.as_str();
+        let inner_max_w = MAX_W - PAD_X * 2.0;
+
+        let (content_w, content_h) = if super::rich_text::has_rich_syntax(content_str) {
+            let layout = super::rich_text::layout_rich_text_cached(
+                content_str,
+                super::rich_text::RichLayoutOptions {
+                    font_px,
+                    max_width: inner_max_w,
+                    line_height: 1.4,
+                    paragraph_spacing: 1.8,
+                    font_family: hovered.style.font_family,
+                    allow_bubble_pills: false,
+                },
+            );
+            (layout.size.width.clamp(110.0, inner_max_w), layout.size.height.clamp(20.0, 260.0))
+        } else {
+            let sz = super::model::measure_plain_text_px_with_font(
+                content_str,
+                font_px,
+                inner_max_w,
+                1.4,
+                1.8,
+                hovered.style.font_family,
+            );
+            (sz.width.clamp(110.0, inner_max_w), sz.height.clamp(20.0, 260.0))
+        };
+
+        let card_w = (content_w + PAD_X * 2.0).clamp(168.0, MAX_W);
+        let header_h = 26.0;
+        let footer_h = 20.0;
+        let card_h = header_h + content_h + PAD_Y * 2.0 + footer_h;
+
+        let badge_right = insets.left + hovered.badge_screen.x + hovered.badge_screen.width;
+        let badge_left = insets.left + hovered.badge_screen.x;
+        let badge_top = insets.top + hovered.badge_screen.y;
+        const GAP: f32 = 10.0;
+
+        let left = if badge_right + GAP + card_w <= size.width - 12.0 {
+            badge_right + GAP
+        } else if badge_left - GAP - card_w >= 12.0 {
+            badge_left - GAP - card_w
+        } else {
+            (size.width - card_w - 12.0).max(12.0)
+        };
+        let top = badge_top
+            .clamp(insets.top + 8.0, (size.height - card_h - 12.0).max(insets.top + 8.0));
+
+        let accent = rgba_to_color(hovered.style.color);
+        let header_bg = Color::from_rgba(
+            (0.90 + accent.r * 0.10).min(1.0),
+            (0.86 + accent.g * 0.12).min(1.0),
+            (0.68 + accent.b * 0.14).min(1.0),
+            0.98,
+        );
+        let body_bg = Color::from_rgba(1.0, 0.992, 0.955, 0.98);
+        let card_border = Color::from_rgba(
+            (accent.r * 0.72).clamp(0.0, 1.0),
+            (accent.g * 0.62).clamp(0.0, 1.0),
+            (accent.b * 0.35).clamp(0.0, 1.0),
+            0.50,
+        );
+        let dark_ink = Color::from_rgb(0.14, 0.15, 0.17);
+        let muted_ink = Color::from_rgba(0.28, 0.26, 0.22, 0.68);
+
+        let header = container(
+            row![
+                container(space().width(8).height(8)).style(move |_| container::Style {
+                    background: Some(accent.into()),
+                    border: Border {
+                        radius: border::radius(4.0),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                }),
+                text(lang.pick("附注预览", "Sticky Note"))
+                    .size(11.0)
+                    .font(FontChoice::DEFAULT.to_iced_strong())
+                    .color(dark_ink),
+            ]
+            .spacing(6)
+            .align_y(Center),
+        )
+        .width(Fill)
+        .padding([5, 10])
+        .style(move |_| container::Style {
+            background: Some(header_bg.into()),
+            border: Border {
+                radius: border::Radius {
+                    top_left: 9.0,
+                    top_right: 9.0,
+                    bottom_right: 0.0,
+                    bottom_left: 0.0,
+                },
+                ..Border::default()
+            },
+            ..container::Style::default()
+        });
+
+        let preview_body = container(
+            canvas::Canvas::new(StickyPreviewCanvas {
+                content: hovered.content.clone(),
+                font_px,
+                font_family: hovered.style.font_family,
+                ink: dark_ink,
+            })
+            .width(Length::Fixed(card_w - PAD_X * 2.0))
+            .height(Length::Fixed(content_h)),
+        )
+        .padding([PAD_Y as u16, PAD_X as u16]);
+
+        let footer = container(
+            text(lang.pick("单击图标编辑", "Click icon to edit"))
+                .size(10.0)
+                .color(muted_ink),
+        )
+        .width(Fill)
+        .padding([0, 10]);
+
+        let card = container(column![header, preview_body, footer, space().height(6)].width(card_w))
+            .style(move |_| container::Style {
+                background: Some(body_bg.into()),
+                border: Border {
+                    color: card_border,
+                    width: 1.0,
+                    radius: border::radius(10.0),
+                },
+                shadow: iced::Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.18),
+                    offset: Vector::new(0.0, 5.0),
+                    blur_radius: 14.0,
+                },
+                ..container::Style::default()
+            });
+
+        return Some(
+            container(card)
+                .width(Fill)
+                .height(Fill)
+                .align_x(iced::Left)
+                .align_y(iced::Top)
+                .padding(Padding {
+                    top,
+                    left,
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .into(),
+        );
+    }
+
+    if let Some(link) = &app.hovered_link {
+        let page_num = app
+            .tab
+            .viewer_order
+            .slot_of(link.target_source)
+            .map(|s| s + 1);
+        let label = match (page_num, link.target_label.is_empty()) {
+            (Some(p), false) => match lang {
+                crate::i18n::Language::Zh => format!("跳转至 第 {p} 页 · “{}”", link.target_label),
+                crate::i18n::Language::En => format!("Jump to Page {p} · “{}”", link.target_label),
+            },
+            (Some(p), true) => match lang {
+                crate::i18n::Language::Zh => format!("跳转至 第 {p} 页"),
+                crate::i18n::Language::En => format!("Jump to Page {p}"),
+            },
+            (None, _) => lang
+                .pick("目标页已移除", "Target page removed")
+                .to_string(),
+        };
+        let est_w = (label.chars().count() as f32 * 8.5 + 24.0).clamp(110.0, 320.0);
+        let anchor_x = insets.left + link.anchor_screen.x;
+        let anchor_y = insets.top + link.anchor_screen.y;
+        let left = (anchor_x - est_w * 0.5).clamp(12.0, (size.width - est_w - 12.0).max(12.0));
+        let top = if anchor_y + 38.0 <= size.height - 12.0 {
+            anchor_y + 8.0
+        } else {
+            (anchor_y - 36.0).max(insets.top + 8.0)
+        };
+
+        let pill = container(
+            text(label)
+                .size(11.5)
+                .color(palette.text),
+        )
+        .padding([5, 11])
+        .style(move |_| theme::solid_capsule(palette));
+
+        return Some(
+            container(pill)
+                .width(Fill)
+                .height(Fill)
+                .align_x(iced::Left)
+                .align_y(iced::Top)
+                .padding(Padding {
+                    top,
+                    left,
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .into(),
+        );
+    }
+
+    None
+}
+
+struct StickyPreviewCanvas {
+    content: String,
+    font_px: f32,
+    font_family: FontChoice,
+    ink: Color,
+}
+
+impl canvas::Program<Message> for StickyPreviewCanvas {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        if self.content.is_empty() {
+            return vec![frame.into_geometry()];
+        }
+        if super::rich_text::has_rich_syntax(&self.content) {
+            let layout = super::rich_text::layout_rich_text_cached(
+                &self.content,
+                super::rich_text::RichLayoutOptions {
+                    font_px: self.font_px,
+                    max_width: bounds.width.max(40.0),
+                    line_height: 1.4,
+                    paragraph_spacing: 1.8,
+                    font_family: self.font_family,
+                    allow_bubble_pills: false,
+                },
+            );
+            super::render::draw_rich_layout(
+                &mut frame,
+                &layout,
+                Point::ORIGIN,
+                Some(bounds.height),
+                self.font_family,
+                super::rich_text::RichPalette::from_ink(self.ink),
+            );
+        } else {
+            let (paragraphs, _) = super::model::layout_text_paragraphs_with_font(
+                &self.content,
+                self.font_px,
+                bounds.width.max(40.0),
+                1.4,
+                1.8,
+                self.font_family,
+            );
+            let font = self.font_family.to_iced_font();
+            for para in paragraphs {
+                if para.text.is_empty() {
+                    continue;
+                }
+                frame.fill_text(canvas::Text {
+                    content: para.text.to_string(),
+                    position: Point::new(0.0, para.y_offset),
+                    max_width: bounds.width.max(40.0),
+                    color: self.ink,
+                    size: self.font_px.into(),
+                    line_height: iced::widget::text::LineHeight::Relative(1.4),
+                    font,
+                    shaping: iced::widget::text::Shaping::Advanced,
+                    ..canvas::Text::default()
+                });
+            }
+        }
+        vec![frame.into_geometry()]
+    }
 }
 
 fn inline_text_format_bar<'a>(

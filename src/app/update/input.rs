@@ -222,6 +222,11 @@ impl App {
                 granularity,
                 extend,
             } => {
+                if !self.presenting() && self.pending_link_pick.is_some() {
+                    self.gesture.annotation_consumed_press = true;
+                    self.complete_internal_link_pick(at);
+                    return Task::none();
+                }
                 if let Some(page) = self.tab.viewer.hit_page(at) {
                     self.tab.viewer.focus_page(page);
                     self.refresh_page_input();
@@ -273,13 +278,22 @@ impl App {
                     }
                 } else {
                     if !self.presenting()
-                        && granularity == crate::engine::Granularity::Word
                         && let Some(hit) = self.annotation_page_hit(at)
-                        && self.tab.annotation.try_edit_margin_note_at(hit)
                     {
-                        self.gesture.annotation_consumed_press = true;
-                        self.tab.viewer.clear_selection();
-                        return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);
+                        if self.tab.annotation.try_edit_sticky_note_at(hit) {
+                            self.hovered_sticky = None;
+                            self.hovered_link = None;
+                            self.gesture.annotation_consumed_press = true;
+                            self.tab.viewer.clear_selection();
+                            return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);
+                        }
+                        if granularity == crate::engine::Granularity::Word
+                            && self.tab.annotation.try_edit_margin_note_at(hit)
+                        {
+                            self.gesture.annotation_consumed_press = true;
+                            self.tab.viewer.clear_selection();
+                            return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);
+                        }
                     }
                     self.gesture.annotation_consumed_press = false;
                     self.tab.viewer.press(at, granularity, extend);
@@ -366,6 +380,25 @@ impl App {
             Interaction::Clicked { at } => {
                 if self.gesture.annotation_consumed_press {
                     self.gesture.annotation_consumed_press = false;
+                } else if !self.presenting()
+                    && let Some(hit) = self.annotation_page_hit(at)
+                    && let Some(link) = self.tab.annotation.internal_link_at(hit)
+                {
+                    self.hovered_link = None;
+                    if let Some(target_slot) = self.tab.viewer_order.slot_of(link.target_source) {
+                        let page_h = self.tab.viewer.size(target_slot).height;
+                        let top_pt = (link.target_top_norm * page_h).clamp(0.0, page_h);
+                        self.jump(navigation::Destination::LoadedSlot {
+                            page: target_slot,
+                            top: Some(top_pt),
+                        });
+                    } else {
+                        self.notify(
+                            self.language
+                                .pick("链接的目标页已被删除", "Link target page was removed"),
+                            Tone::Error,
+                        );
+                    }
                 } else if let Some(target) =
                     self.tab.viewer.link_at(at).map(|link| link.target.clone())
                 {
@@ -404,6 +437,23 @@ impl App {
                         anchor_top_pt,
                         has_overlapping_markup,
                     });
+                } else if let Some(hit) = self.annotation_page_hit(at)
+                    && let Some(sticky) = self.tab.annotation.sticky_note_badge_at(hit)
+                {
+                    self.context_menu = Some(ui::context_menu::ContextMenu::StickyNote {
+                        window_at,
+                        source: hit.source,
+                        id: sticky.id,
+                    });
+                } else if let Some(hit) = self.annotation_page_hit(at)
+                    && let Some(link) = self.tab.annotation.internal_link_at(hit)
+                {
+                    self.context_menu = Some(ui::context_menu::ContextMenu::InternalLink {
+                        window_at,
+                        source: hit.source,
+                        id: link.id,
+                        quads: link.quads,
+                    });
                 } else if self.tab.annotation.mode_open
                     && let Some(hit) = self.annotation_page_hit(at)
                     && let Some(id) = self.tab.annotation.hit_test_at(hit)
@@ -424,6 +474,17 @@ impl App {
                     self.tab
                         .annotation
                         .update_multipoint_hover(hit, self.modifiers.shift());
+                } else if !self.presenting()
+                    && self.pending_link_pick.is_none()
+                    && !self.tab.annotation.is_text_editing()
+                {
+                    let hit = self.annotation_page_hit(at);
+                    self.hovered_sticky = hit.and_then(|h| self.tab.annotation.sticky_note_badge_at(h));
+                    self.hovered_link = if self.hovered_sticky.is_none() {
+                        hit.and_then(|h| self.tab.annotation.internal_link_at(h))
+                    } else {
+                        None
+                    };
                 }
             }
         }
@@ -525,6 +586,77 @@ impl App {
                 };
                 self.begin_margin_note_with_auto_expand(source, quads)
             }
+            (ContextMenu::TextSelection { pages, .. }, Action::AddStickyNote) => {
+                self.tab.viewer.clear_selection();
+                let Some((source, quads)) = pages.into_iter().find(|(_, q)| !q.is_empty()) else {
+                    return Task::none();
+                };
+                if let Some(view) = self.annotation_page_view(source) {
+                    self.hovered_sticky = None;
+                    self.hovered_link = None;
+                    self.tab.annotation.begin_sticky_note(source, view, quads);
+                    return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);
+                }
+                Task::none()
+            }
+            (ContextMenu::TextSelection { pages, .. }, Action::AddInternalLink) => {
+                self.tab.viewer.clear_selection();
+                let Some((source, quads)) = pages.into_iter().find(|(_, q)| !q.is_empty()) else {
+                    return Task::none();
+                };
+                self.hovered_sticky = None;
+                self.hovered_link = None;
+                self.pending_link_pick = Some(PendingInternalLinkPick {
+                    source,
+                    quads,
+                    editing_id: None,
+                    return_slot: self.current_page(),
+                    return_scroll_y: self.tab.viewer.scroll_y(),
+                });
+                Task::none()
+            }
+            (ContextMenu::StickyNote { source, id, .. }, Action::EditStickyNote) => {
+                if let Some(view) = self.annotation_page_view(source)
+                    && self
+                        .tab
+                        .annotation
+                        .edit_sticky_note_by_id(source, id, view)
+                {
+                    self.hovered_sticky = None;
+                    self.hovered_link = None;
+                    return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);
+                }
+                Task::none()
+            }
+            (
+                ContextMenu::InternalLink {
+                    source, id, quads, ..
+                },
+                Action::EditInternalLink,
+            ) => {
+                self.hovered_sticky = None;
+                self.hovered_link = None;
+                self.pending_link_pick = Some(PendingInternalLinkPick {
+                    source,
+                    quads,
+                    editing_id: Some(id),
+                    return_slot: self.current_page(),
+                    return_scroll_y: self.tab.viewer.scroll_y(),
+                });
+                Task::none()
+            }
+            (
+                ContextMenu::StickyNote { source, id, .. }
+                | ContextMenu::InternalLink { source, id, .. },
+                Action::DeleteAnnotation,
+            ) => {
+                if self.tab.annotation.remove_annotation(source, id) {
+                    self.record_annotation_undo();
+                }
+                self.hovered_sticky = None;
+                self.hovered_link = None;
+                Task::none()
+            }
             (
                 ContextMenu::TextSelection {
                     selected_text,
@@ -562,10 +694,6 @@ impl App {
                     Tone::Info,
                 );
                 scroll_task
-            }
-            (ContextMenu::TextSelection { selected_text, .. }, Action::SearchWeb) => {
-                open_web_search(&selected_text, self.language);
-                Task::none()
             }
             (
                 ContextMenu::Annotation { source, id, .. },
@@ -650,6 +778,45 @@ impl App {
             }
             _ => Task::none(),
         }
+    }
+
+    /// Completes an in-progress internal link target pick at viewport-local `at`,
+    /// binding the link to the clicked text line and returning cleanly to the source position.
+    fn complete_internal_link_pick(&mut self, at: Point) {
+        let Some((target_slot, target_top_norm, target_label)) =
+            self.tab.viewer.link_target_at(at)
+        else {
+            return;
+        };
+        let Some(pick) = self.pending_link_pick.take() else {
+            return;
+        };
+        let target_source = self.tab.viewer_order.source_at(target_slot);
+        let is_edit = pick.editing_id.is_some();
+        if self.tab.annotation.add_or_update_internal_link(
+            pick.source,
+            pick.quads,
+            target_source,
+            target_top_norm,
+            target_label,
+            pick.editing_id,
+        ) {
+            self.record_annotation_undo();
+        }
+        self.tab.viewer.set_scroll_y(pick.return_scroll_y);
+        if pick.return_slot < self.tab.viewer.page_count() {
+            self.tab.viewer.focus_page(pick.return_slot);
+        }
+        self.refresh_page_input();
+        self.sync_active_tab_slot();
+        let page_num = target_slot + 1;
+        let msg = match (self.language, is_edit) {
+            (Language::Zh, false) => format!("已添加链接跳转（指向第 {page_num} 页）"),
+            (Language::Zh, true) => format!("已更新链接目标（指向第 {page_num} 页）"),
+            (Language::En, false) => format!("Added link jump (to Page {page_num})"),
+            (Language::En, true) => format!("Updated link target (to Page {page_num})"),
+        };
+        self.notify(msg, Tone::Info);
     }
 
     pub(in crate::app) fn begin_margin_note_with_auto_expand(
@@ -1087,6 +1254,9 @@ impl App {
         if self.eyedropper.take().is_some() {
             return Task::none();
         }
+        if self.pending_link_pick.take().is_some() {
+            return Task::none();
+        }
         if self.sidebar.editing_outline.take().is_some()
             || self.sidebar.outline_drag.take().is_some()
         {
@@ -1407,39 +1577,5 @@ fn normalize_outline_title(raw: &str, page_slot: u32, language: Language) -> Str
         format!("{head}…")
     } else {
         head
-    }
-}
-
-fn percent_encode_query(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() * 2);
-    for byte in raw.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else if byte == b' ' {
-            out.push_str("%20");
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
-fn open_web_search(raw: &str, language: Language) {
-    let flat: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let query: String = flat.chars().take(240).collect();
-    if query.is_empty() {
-        return;
-    }
-    let has_cjk = query
-        .chars()
-        .any(|c| matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3000..=0x303F));
-    let base = if language == Language::Zh || has_cjk {
-        "https://www.bing.com/search?q="
-    } else {
-        "https://www.google.com/search?q="
-    };
-    let url = format!("{base}{}", percent_encode_query(&query));
-    if let Some(address) = web::Address::parse(&url) {
-        address.open();
     }
 }

@@ -151,6 +151,35 @@ impl App {
         }
         if matches!(
             &message,
+            Message::SelectTab(_) | Message::CloseTab(_) | Message::CloseDocument
+        ) {
+            self.pending_link_pick = None;
+        }
+        if matches!(
+            &message,
+            Message::Viewer(
+                Interaction::Scrolled { .. }
+                    | Interaction::TrackpadScrolled { .. }
+                    | Interaction::Panned { .. }
+                    | Interaction::Zoomed { .. }
+                    | Interaction::Pressed { .. }
+                    | Interaction::Dragged { .. }
+                    | Interaction::ScrolledTo { .. }
+                    | Interaction::ScrolledXTo { .. }
+                    | Interaction::ContextMenu { .. }
+            ) | Message::SelectTab(_)
+                | Message::CloseTab(_)
+                | Message::CloseDocument
+                | Message::GoTo(_)
+                | Message::NavigateBack
+                | Message::NavigateForward
+                | Message::SetView(_)
+        ) {
+            self.hovered_sticky = None;
+            self.hovered_link = None;
+        }
+        if matches!(
+            &message,
             Message::Viewer(
                 Interaction::Scrolled { .. }
                     | Interaction::TrackpadScrolled { .. }
@@ -195,6 +224,10 @@ impl App {
                 self.handle_annotation_message(annotation_message)
             }
             Message::ContextMenuAction(action) => self.handle_context_menu_action(action),
+            Message::CancelLinkPick => {
+                self.pending_link_pick = None;
+                Task::none()
+            }
             Message::ToggleHandTool => self.handle_toggle_hand_tool(),
             Message::ToggleImmersive => {
                 self.handle_toggle_immersive();
@@ -651,6 +684,70 @@ impl App {
             }
             Message::Compact => {
                 self.show_dialog(dialog::Kind::Compress);
+                Task::none()
+            }
+            Message::ShowUnlockDialog => {
+                self.show_dialog(dialog::Kind::UnlockPdf);
+                Task::none()
+            }
+            Message::DialogUnlockPickInput => self.dialog_unlock_pick_input(),
+            Message::DialogUnlockInputPicked { serial, path } => {
+                self.dialog_unlock_input_picked(serial, path);
+                Task::none()
+            }
+            Message::DialogUnlockUseCurrent => {
+                self.dialog_unlock_use_current();
+                Task::none()
+            }
+            Message::DialogUnlockPassword(pw) => {
+                if let Some(dialog) = &mut self.dialog
+                    && dialog.kind == dialog::Kind::UnlockPdf
+                {
+                    dialog.unlock_password = pw;
+                    dialog.unlock_result = None;
+                }
+                Task::none()
+            }
+            Message::DialogUnlockToggleEncryption(value) => {
+                if let Some(dialog) = &mut self.dialog
+                    && dialog.kind == dialog::Kind::UnlockPdf
+                {
+                    dialog.unlock_remove_encryption = value;
+                    dialog.unlock_result = None;
+                }
+                Task::none()
+            }
+            Message::DialogUnlockToggleSignatures(value) => {
+                if let Some(dialog) = &mut self.dialog
+                    && dialog.kind == dialog::Kind::UnlockPdf
+                {
+                    dialog.unlock_remove_signatures = value;
+                    if !value {
+                        dialog.unlock_remove_sig_appearances = false;
+                    }
+                    dialog.unlock_result = None;
+                }
+                Task::none()
+            }
+            Message::DialogUnlockToggleSigAppearances(value) => {
+                if let Some(dialog) = &mut self.dialog
+                    && dialog.kind == dialog::Kind::UnlockPdf
+                {
+                    dialog.unlock_remove_sig_appearances = value;
+                    dialog.unlock_result = None;
+                }
+                Task::none()
+            }
+            Message::DialogUnlockSavePicked { serial, path } => {
+                self.dialog_unlock_save_picked(serial, path)
+            }
+            Message::DialogUnlockFinished { serial, result } => {
+                self.dialog_unlock_finished(serial, result);
+                Task::none()
+            }
+            Message::DialogUnlockOpenOutput(path) => {
+                self.dialog_close();
+                self.open(path);
                 Task::none()
             }
             Message::LeaveChoice(choice) => self.handle_leave_choice(choice),

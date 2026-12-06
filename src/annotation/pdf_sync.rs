@@ -38,7 +38,7 @@ use super::geometry::{NormPoint, PaperFrame, VisPoint};
 use super::model::{
     Annotation, AnnotationStyle, EndpointStyle, PageSourceId, RectBorderStyle, Shape,
     StrokePattern, TextKind, TextMarkupKind, layout_text_paragraphs_with_font,
-    margin_note_card_layout, margin_note_leader_geometry,
+    margin_note_card_layout, margin_note_leader_geometry, sticky_note_badge_rect,
 };
 use super::paths::{self, PathSink};
 use super::rasterize::AnnotationExportSnapshot;
@@ -148,7 +148,7 @@ impl PagePdfBasis {
     }
 }
 
-/// Probes only the pages that contain annotations in `snapshot` (microsecond-fast).
+/// Probes only the pages that contain annotations (or serve as internal link targets) in `snapshot`.
 pub fn probe_document_bases(
     document: &PdfDocument,
     snapshot: &AnnotationExportSnapshot,
@@ -159,8 +159,19 @@ pub fn probe_document_bases(
         if list.is_empty() || slot >= page_count {
             continue;
         }
-        if let Ok(page) = document.pages().get(slot as PdfPageIndex) {
+        if !bases.contains_key(&slot)
+            && let Ok(page) = document.pages().get(slot as PdfPageIndex)
+        {
             bases.insert(slot, probe_page_pdf_basis(&page));
+        }
+        for ann in list {
+            if let Shape::InternalLink { target_source, .. } = &ann.shape
+                && *target_source < page_count
+                && !bases.contains_key(target_source)
+                && let Ok(page) = document.pages().get(*target_source as PdfPageIndex)
+            {
+                bases.insert(*target_source, probe_page_pdf_basis(&page));
+            }
         }
     }
     bases
@@ -373,6 +384,7 @@ fn finish_extract_and_strip(
                                 Shape::Text { content, .. }
                                 | Shape::MarginNote { content, .. }
                                 | Shape::Bubble { content, .. }
+                                | Shape::StickyNote { content, .. }
                                     if *content != normalized =>
                                 {
                                     *content = normalized;
@@ -643,9 +655,16 @@ fn apply_annotations_to_lopdf(
         let mut page_written = Vec::with_capacity(annotations.len());
 
         for ann in annotations {
-            if let Some(annot_id) =
-                build_native_annotation_object(doc, page_id, ann, basis, fonts, snapshot.visible)
-            {
+            if let Some(annot_id) = build_native_annotation_object(
+                doc,
+                page_id,
+                &page_ids,
+                page_bases,
+                ann,
+                basis,
+                fonts,
+                snapshot.visible,
+            ) {
                 new_annot_refs.push(Object::Reference(annot_id));
                 page_written.push(ann.clone());
             }
@@ -1029,7 +1048,7 @@ fn annotation_visual_rect(ann: &Annotation, pt_tf: PaperFrame, page_points: Size
         }
     }
 
-    if let Shape::MarginNote { quads, .. } = &ann.shape {
+    if let Shape::MarginNote { quads, .. } | Shape::StickyNote { quads, .. } = &ann.shape {
         for &(qa, qb) in quads {
             let p0 = pt_tf.norm_to_screen(qa);
             let p1 = pt_tf.norm_to_screen(qb);
@@ -1052,9 +1071,12 @@ fn annotation_visual_rect(ann: &Annotation, pt_tf: PaperFrame, page_points: Size
     Some(Rectangle::new(Point::new(x0, y0), Size::new(w, h)))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_native_annotation_object(
     doc: &mut LopdfDoc,
     page_id: ObjectId,
+    all_page_ids: &[ObjectId],
+    page_bases: &HashMap<u32, PagePdfBasis>,
     ann: &Annotation,
     basis: PagePdfBasis,
     fonts: SharedPdfFonts,
@@ -1333,6 +1355,57 @@ fn build_native_annotation_object(
         Shape::Image { .. } => {
             dict.set("Subtype", Object::Name(b"Stamp".to_vec()));
             dict.set("C", rgb);
+        }
+        Shape::StickyNote { content, .. } => {
+            dict.set("Subtype", Object::Name(b"Text".to_vec()));
+            dict.set("Name", Object::Name(b"Comment".to_vec()));
+            dict.set("Open", Object::Boolean(false));
+            dict.set("Contents", encode_pdf_text_string(content));
+            dict.set("Subj", encode_pdf_text_string("Sticky Note"));
+            dict.set("C", rgb);
+        }
+        Shape::InternalLink {
+            quads,
+            target_source,
+            target_top_norm,
+            target_label,
+        } => {
+            dict.set("Subtype", Object::Name(b"Link".to_vec()));
+            dict.set(
+                "Border",
+                Object::Array(vec![
+                    Object::Integer(0),
+                    Object::Integer(0),
+                    Object::Integer(0),
+                ]),
+            );
+            dict.set("H", Object::Name(b"I".to_vec()));
+            dict.set("C", rgb);
+            let qp = build_quad_points(quads, basis);
+            if !qp.is_empty() {
+                dict.set("QuadPoints", Object::Array(qp));
+            }
+            if !target_label.is_empty() {
+                dict.set("Contents", encode_pdf_text_string(target_label));
+            }
+            if let Some(&target_page_id) = all_page_ids.get(*target_source as usize) {
+                let target_basis = page_bases
+                    .get(target_source)
+                    .copied()
+                    .unwrap_or_else(|| fallback_basis_from_lopdf_page(doc, target_page_id));
+                let target_vy = target_top_norm.clamp(0.0, 1.0) * target_basis.page_points.height;
+                let (_, pdf_y) = target_basis.visual_to_pdf(0.0, target_vy);
+                dict.set(
+                    "Dest",
+                    Object::Array(vec![
+                        Object::Reference(target_page_id),
+                        Object::Name(b"XYZ".to_vec()),
+                        Object::Null,
+                        Object::Real(f64::from(pdf_y)),
+                        Object::Null,
+                    ]),
+                );
+            }
         }
     }
 
@@ -2178,6 +2251,68 @@ fn build_vector_appearance_stream(
                 "q /GS0 gs {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} cm /Im0 Do Q",
                 m[0], m[1], m[2], m[3], m[4], m[5]
             );
+        }
+        Shape::StickyNote { quads, anchor, .. } => {
+            let [r, g, b, _] = style.color;
+            if !quads.is_empty() {
+                add_gs(&mut ext_gstates, "GS_HL", (0.28 * op).clamp(0.05, 0.60), true);
+                let _ = writeln!(stream, "q /GS_HL gs {r:.3} {g:.3} {b:.3} rg");
+                let mut hl_pw = PdfPathWriter::new(basis, None);
+                for (qrect, rad) in paths::highlight_quads_screen(quads, pt_tf, 1.0) {
+                    paths::emit_rounded_rect(&mut hl_pw, qrect, rad);
+                }
+                stream.push_str(&hl_pw.finish());
+                stream.push_str("f Q\n");
+            }
+            add_gs(&mut ext_gstates, "GS_FULL", op, false);
+            let badge = sticky_note_badge_rect(*anchor, pt_tf);
+            let mut body_pw = PdfPathWriter::new(basis, None);
+            paths::emit_sticky_note_badge(&mut body_pw, badge);
+            let body_ops = body_pw.finish();
+            let br = (r * 0.64).clamp(0.0, 1.0);
+            let bg = (g * 0.56).clamp(0.0, 1.0);
+            let bb = (b * 0.40).clamp(0.0, 1.0);
+            let _ = writeln!(
+                stream,
+                "q /GS_FULL gs {r:.3} {g:.3} {b:.3} rg\n{body_ops}f Q"
+            );
+            let _ = writeln!(
+                stream,
+                "q /GS_FULL gs {br:.3} {bg:.3} {bb:.3} RG 1.05 w 1 j\n{body_ops}S Q"
+            );
+            let mut lines_pw = PdfPathWriter::new(basis, None);
+            paths::emit_sticky_note_lines(&mut lines_pw, badge);
+            let _ = writeln!(
+                stream,
+                "q /GS_FULL gs 1.000 1.000 1.000 RG 1.35 w 1 J\n{}S Q",
+                lines_pw.finish()
+            );
+        }
+        Shape::InternalLink { quads, .. } => {
+            if quads.is_empty() {
+                return None;
+            }
+            let [r, g, b, _] = style.color;
+            add_gs(&mut ext_gstates, "GS_TINT", (0.12 * op).clamp(0.04, 0.32), true);
+            let _ = writeln!(stream, "q /GS_TINT gs {r:.3} {g:.3} {b:.3} rg");
+            let mut tint_pw = PdfPathWriter::new(basis, None);
+            for (qrect, rad) in paths::highlight_quads_screen(quads, pt_tf, 1.0) {
+                paths::emit_rounded_rect(&mut tint_pw, qrect, rad);
+            }
+            stream.push_str(&tint_pw.finish());
+            stream.push_str("f Q\n");
+
+            add_gs(&mut ext_gstates, "GS_LINE", op, false);
+            let _ = writeln!(stream, "q /GS_LINE gs {r:.3} {g:.3} {b:.3} RG 1.35 w 1 J");
+            let mut line_pw = PdfPathWriter::new(basis, None);
+            for &(qa, qb) in quads {
+                let raw = paths::text_markup_rect_screen(qa, qb, pt_tf);
+                let y = paths::text_underline_y(raw, 1.0, false);
+                line_pw.move_to(raw.x, y);
+                line_pw.line_to(raw.x + raw.width, y);
+            }
+            stream.push_str(&line_pw.finish());
+            stream.push_str("S Q\n");
         }
     }
 
@@ -3639,5 +3774,80 @@ mod tests {
         // Reloading must preserve the exact Markdown + LaTeX source verbatim.
         let loaded = extract_and_strip_annotations(&mut reopened);
         assert_eq!(loaded.pages.get(&0).unwrap(), &anns);
+    }
+
+    #[test]
+    fn sticky_note_and_internal_link_export_native_pdf_annots_and_roundtrip() {
+        let pdfium = bind_test_pdfium();
+        let mut doc = pdfium.create_new_pdf().unwrap();
+        let _ = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4()).unwrap();
+        let _ = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4()).unwrap();
+
+        let sticky = Annotation {
+            id: AnnotationId(401),
+            shape: Shape::StickyNote {
+                quads: vec![(NormPoint::new(0.12, 0.20), NormPoint::new(0.45, 0.23))],
+                anchor: NormPoint::new(0.47, 0.21),
+                content: "**附注**：公式 $\\sqrt{2}$ 测试".to_string(),
+            },
+            style: AnnotationStyle::default_sticky_note(),
+            rotation: 0.0,
+        };
+        let link = Annotation {
+            id: AnnotationId(402),
+            shape: Shape::InternalLink {
+                quads: vec![(NormPoint::new(0.12, 0.40), NormPoint::new(0.48, 0.43))],
+                target_source: 1,
+                target_top_norm: 0.35,
+                target_label: "3.2 实验结果".to_string(),
+            },
+            style: AnnotationStyle::default_internal_link(),
+            rotation: 0.0,
+        };
+
+        let mut pages = HashMap::new();
+        pages.insert(0, vec![sticky.clone(), link.clone()]);
+        let snapshot = AnnotationExportSnapshot {
+            visible: true,
+            pages,
+            page_margin_splits: HashMap::new(),
+        };
+
+        apply_annotations_to_document(pdfium, &mut doc, &snapshot, STAMP_DPI).unwrap();
+        let saved = doc.save_to_bytes().unwrap();
+
+        // Inspect native ISO 32000-1 PDF objects via `lopdf`.
+        let lopdf_doc = LopdfDoc::load_mem(&saved).unwrap();
+        let page_ids: Vec<ObjectId> = lopdf_doc.get_pages().into_values().collect();
+        assert_eq!(page_ids.len(), 2);
+        let annots = lopdf_doc
+            .get_dictionary(page_ids[0])
+            .unwrap()
+            .get(b"Annots")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(annots.len(), 2);
+
+        let d0 = lopdf_doc
+            .get_dictionary(annots[0].as_reference().unwrap())
+            .unwrap();
+        assert_eq!(d0.get(b"Subtype").unwrap().as_name().unwrap(), b"Text");
+        assert_eq!(d0.get(b"Name").unwrap().as_name().unwrap(), b"Comment");
+        assert!(d0.get(b"AP").is_ok());
+
+        let d1 = lopdf_doc
+            .get_dictionary(annots[1].as_reference().unwrap())
+            .unwrap();
+        assert_eq!(d1.get(b"Subtype").unwrap().as_name().unwrap(), b"Link");
+        let dest = d1.get(b"Dest").unwrap().as_array().unwrap();
+        assert_eq!(dest[0], Object::Reference(page_ids[1]));
+        assert_eq!(dest[1], Object::Name(b"XYZ".to_vec()));
+        assert!(d1.get(b"AP").is_ok());
+
+        // Round-trip via FFPDF reload preserves both annotations cleanly.
+        let mut reopened = pdfium.load_pdf_from_byte_vec(saved, None).unwrap();
+        let loaded = extract_and_strip_annotations(&mut reopened);
+        assert_eq!(loaded.pages.get(&0).unwrap(), &[sticky, link]);
     }
 }

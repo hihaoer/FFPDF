@@ -102,6 +102,13 @@ impl Viewer {
         self.scroll_y
     }
 
+    pub fn set_scroll_y(&mut self, y: f64) {
+        self.wheel = None;
+        self.page_scroll = None;
+        self.scroll_y = y;
+        self.clamp();
+    }
+
     /// Keeps the reader's text zoom unchanged after widening a page for margin notes,
     /// switching to `Fit::Manual` and panning horizontally so the newly added right
     /// margin is clearly visible inside the viewport.

@@ -880,3 +880,58 @@ pub fn bubble_shadow_steps(
     }
     out
 }
+
+/// Emits an Adobe Acrobat-style compact sticky note speech-bubble badge path
+/// (rounded square with a crisp bottom-left pointer tail) inside `rect`.
+pub fn emit_sticky_note_badge<S: PathSink>(sink: &mut S, rect: Rectangle) {
+    if rect.width <= 0.5 || rect.height <= 0.5 {
+        return;
+    }
+    let x0 = rect.x;
+    let y0 = rect.y;
+    let w = rect.width;
+    let h = rect.height;
+    let body_h = h * 0.80;
+    let x1 = x0 + w;
+    let yb = y0 + body_h;
+    let r = (w.min(body_h) * 0.24).max(1.5);
+    let k = r * KAPPA;
+
+    // Top edge
+    sink.move_to(x0 + r, y0);
+    sink.line_to(x1 - r, y0);
+    sink.cubic_to(x1 - r + k, y0, x1, y0 + r - k, x1, y0 + r);
+    // Right edge
+    sink.line_to(x1, yb - r);
+    sink.cubic_to(x1, yb - r + k, x1 - r + k, yb, x1 - r, yb);
+    // Bottom edge with compact Acrobat-like pointer tail on bottom-left
+    sink.line_to(x0 + w * 0.44, yb);
+    sink.line_to(x0 + w * 0.16, y0 + h);
+    sink.line_to(x0 + w * 0.22, yb);
+    sink.line_to(x0 + r, yb);
+    sink.cubic_to(x0 + r - k, yb, x0, yb - r + k, x0, yb - r);
+    // Left edge
+    sink.line_to(x0, y0 + r);
+    sink.cubic_to(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0);
+    sink.close();
+}
+
+/// Emits the three clean horizontal note glyph lines inside a sticky note badge.
+pub fn emit_sticky_note_lines<S: PathSink>(sink: &mut S, rect: Rectangle) {
+    if rect.width <= 0.5 || rect.height <= 0.5 {
+        return;
+    }
+    let x0 = rect.x + rect.width * 0.24;
+    let x1_full = rect.x + rect.width * 0.76;
+    let x1_short = rect.x + rect.width * 0.58;
+    let y1 = rect.y + rect.height * 0.25;
+    let y2 = rect.y + rect.height * 0.42;
+    let y3 = rect.y + rect.height * 0.59;
+
+    sink.move_to(x0, y1);
+    sink.line_to(x1_full, y1);
+    sink.move_to(x0, y2);
+    sink.line_to(x1_full, y2);
+    sink.move_to(x0, y3);
+    sink.line_to(x1_short, y3);
+}

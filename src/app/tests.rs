@@ -6328,3 +6328,111 @@ fn latex_raw_source_edit_measurement_and_ppt_style_text_box_wrap_height_linkage(
         wide_b.height()
     );
 }
+
+#[test]
+fn sticky_note_internal_link_context_menu_and_unlock_dialog_workflow() {
+    use crate::annotation::geometry::NormPoint;
+    use crate::annotation::model::Shape;
+    use crate::ui::context_menu::{Action, ContextMenu};
+
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some() && a.tab.viewer.is_complete()
+    });
+    let size = Size::new(1180.0, 820.0);
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.update(Message::Viewer(Interaction::Resized(
+        app.page_view_size_at(size),
+    )));
+
+    // 1. Text selection context menu removes web search and exposes Sticky Note + Internal Link.
+    let source0 = app.tab.viewer_order.source_at(0);
+    let sample_quads = vec![(NormPoint::new(0.15, 0.22), NormPoint::new(0.45, 0.25))];
+    app.context_menu = Some(ContextMenu::TextSelection {
+        window_at: Point::new(240.0, 260.0),
+        selected_text: "测试文本".to_string(),
+        pages: vec![(source0, sample_quads.clone())],
+        anchor_slot: 0,
+        anchor_top_pt: Some(120.0),
+        has_overlapping_markup: false,
+    });
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            app.view(),
+        );
+        assert!(ui.find("添加附注").is_ok());
+        assert!(ui.find("添加链接跳转…").is_ok());
+        assert!(ui.find("网页搜索").is_err(), "web search must be removed");
+    }
+
+    // 2. Adding a Sticky Note does NOT widen the page and commits cleanly via TextEditSubmit.
+    let orig_crop = app.tab.edits.current().crop_of(source0);
+    let _ = app.update(Message::ContextMenuAction(Action::AddStickyNote));
+    assert!(app.tab.annotation.is_text_editing());
+    assert_eq!(app.tab.edits.current().crop_of(source0), orig_crop);
+    let _ = app.update(Message::Annotation(AnnotationMessage::TextEditAction(
+        iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('注')),
+    )));
+    let _ = app.update(Message::Annotation(AnnotationMessage::TextEditSubmit));
+    assert!(!app.tab.annotation.is_text_editing());
+    let anns = app.tab.annotation.page_annotations(source0).unwrap();
+    assert!(matches!(anns[0].shape, Shape::StickyNote { .. }));
+    assert!(app.tab.annotation.has_hover_targets());
+
+    // 3. Adding an Internal Link enters target-picking mode, binds target on click, and returns to source scroll.
+    let return_y = app.tab.viewer.scroll_y();
+    app.context_menu = Some(ContextMenu::TextSelection {
+        window_at: Point::new(240.0, 260.0),
+        selected_text: "链接来源".to_string(),
+        pages: vec![(source0, sample_quads.clone())],
+        anchor_slot: 0,
+        anchor_top_pt: Some(120.0),
+        has_overlapping_markup: false,
+    });
+    let _ = app.update(Message::ContextMenuAction(Action::AddInternalLink));
+    assert!(app.pending_link_pick.is_some());
+
+    // Navigate to page 2 (slot 1) and click inside it to pick the link target.
+    app.tab.viewer.go_to_page(1);
+    let (p1_rect, _) = app.tab.viewer.page_geometry(1).expect("page 1 visible");
+    let target_click = Point::new(p1_rect.x + p1_rect.width * 0.4, p1_rect.y + p1_rect.height * 0.35);
+    let _ = app.update(Message::Viewer(Interaction::Pressed {
+        at: target_click,
+        granularity: crate::engine::Granularity::Char,
+        extend: false,
+    }));
+    assert!(app.pending_link_pick.is_none());
+    assert!(
+        (app.tab.viewer.scroll_y() - return_y).abs() < 2.0,
+        "after picking link target, viewer must return to source scroll position"
+    );
+
+    let link_ann = app
+        .tab
+        .annotation
+        .page_annotations(source0)
+        .unwrap()
+        .iter()
+        .find(|a| matches!(a.shape, Shape::InternalLink { .. }))
+        .expect("internal link added");
+    if let Shape::InternalLink { target_source, .. } = link_ann.shape {
+        assert_eq!(target_source, app.tab.viewer_order.source_at(1));
+    }
+
+    // 4. Unlock PDF dialog opens from File menu pre-filled with the current PDF path.
+    let _ = app.update(Message::ShowUnlockDialog);
+    let dlg = app.dialog.as_ref().expect("unlock dialog open");
+    assert_eq!(dlg.kind, ui::dialog::Kind::UnlockPdf);
+    assert!(dlg.unlock_input.is_some());
+    assert!(dlg.unlock_remove_encryption);
+    assert!(dlg.unlock_remove_signatures);
+    assert!(!dlg.unlock_remove_sig_appearances);
+}

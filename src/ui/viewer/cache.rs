@@ -665,6 +665,39 @@ impl Viewer {
         out
     }
 
+    /// Resolves a viewport-local click point `at` into `(page_slot, top_norm, line_snippet)`
+    /// for creating or re-targeting an in-document hyperlink.
+    pub fn link_target_at(&self, at: Point) -> Option<(u32, f32, String)> {
+        let (page, rect, page_size) = self.page_at_screen(at)?;
+        if rect.height <= 1.0 || page_size.height <= 1.0 {
+            return None;
+        }
+        let mut top_norm = ((at.y - rect.y) / rect.height).clamp(0.0, 1.0);
+        let mut snippet = String::new();
+        if let Some(anchor) = self.locate(at)
+            && anchor.page == page
+            && let Some(text) = self.texts.peek(&page)
+        {
+            let range = text::selected_range(text, page, &anchor, &anchor, Granularity::Line);
+            let raw = text.text(range.clone());
+            let cleaned = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !cleaned.is_empty() {
+                let mut chars = cleaned.chars();
+                let head: String = chars.by_ref().take(24).collect();
+                snippet = if chars.next().is_some() {
+                    format!("{head}…")
+                } else {
+                    head
+                };
+            }
+            let rects = text.rects(range);
+            if let Some(min_top) = rects.iter().map(|r| r.y0.min(r.y1)).reduce(f32::min) {
+                top_norm = (min_top / page_size.height).clamp(0.0, 1.0);
+            }
+        }
+        Some((page, top_norm, snippet))
+    }
+
     /// Replaces the outline tree in the current `DocInfo` without invalidating
     /// tiles, thumbnails, or scroll state.
     pub fn update_outline(&mut self, outline: Vec<crate::engine::OutlineItem>) {

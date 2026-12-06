@@ -168,17 +168,16 @@ fn freehand_and_point_area_text_workflow_with_type_widget_toggle() {
     let ann = state.page_annotations(0).unwrap()[1].clone();
     assert_eq!(state.selected(), Some((0, ann.id)));
 
-    // 3. Newly committed text stays selected; double-click Type Widget to convert Point -> Area -> Point.
+    // 3. Newly committed text stays selected; dragging its right-middle handle upgrades Point -> Area.
     let tf = PaperFrame::identity(page_rect(), Size::new(612.0, 792.0));
     let page_pts = Size::new(612.0, 792.0);
-    let (widget_vis, is_area) =
-        crate::annotation::interaction::type_widget_info(&ann, tf, page_pts).unwrap();
-    assert!(!is_area);
-    let widget_screen = tf.vis_to_screen(widget_vis);
-    let single = state.pointer_down(hit_at(widget_screen.x, widget_screen.y), false);
-    assert!(single.consumed && !single.recorded_edit);
-    let dbl = state.pointer_down(hit_at(widget_screen.x, widget_screen.y), true);
-    assert!(dbl.consumed && dbl.recorded_edit);
+    let pb = ann.visual_bounds(tf, page_pts);
+    let right_mid = tf.vis_to_screen(VisPoint::new(pb.x1, pb.center().y));
+    let down_h = state.pointer_down(hit_at(right_mid.x, right_mid.y), false);
+    assert!(down_h.consumed);
+    let dragged_h = hit_at(right_mid.x + 60.0, right_mid.y);
+    state.pointer_drag(dragged_h.point_vis, dragged_h.view, PointerMods::default());
+    assert!(state.pointer_up().recorded_edit);
     assert!(matches!(
         state.selected_annotation().unwrap().shape,
         Shape::Text {

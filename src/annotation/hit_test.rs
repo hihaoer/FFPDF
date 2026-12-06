@@ -259,6 +259,30 @@ pub fn hit_annotation(
             }
             false
         }
+        Shape::StickyNote { quads, anchor, .. } => {
+            let badge = super::model::sticky_note_badge_rect(*anchor, tf);
+            let p_screen = tf.vis_to_screen(point);
+            let pad_px = 4.0;
+            if p_screen.x >= badge.x - pad_px
+                && p_screen.x <= badge.x + badge.width + pad_px
+                && p_screen.y >= badge.y - pad_px
+                && p_screen.y <= badge.y + badge.height + pad_px
+            {
+                return true;
+            }
+            let pad = tf.px_to_vis(2.0);
+            quads.iter().any(|(a, b)| {
+                let r = VisRect::from_points(tf.norm_to_vis(*a), tf.norm_to_vis(*b));
+                r.inflate(pad, pad).contains(point)
+            })
+        }
+        Shape::InternalLink { quads, .. } => {
+            let pad = tf.px_to_vis(2.5);
+            quads.iter().any(|(a, b)| {
+                let r = VisRect::from_points(tf.norm_to_vis(*a), tf.norm_to_vis(*b));
+                r.inflate(pad, pad).contains(point)
+            })
+        }
     }
 }
 

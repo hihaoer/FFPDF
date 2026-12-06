@@ -69,6 +69,7 @@ pub enum AnnotationMessage {
     SetFontSize(f32),
     SetFontFamily(FontChoice),
     DeleteSelected,
+    DeleteActiveTextEdit,
     TextEditAction(text_editor::Action),
     TextEditSubmit,
     /// Swallows background clicks on floating annotation panels so they do not
@@ -92,6 +93,31 @@ pub struct PointerDownOutcome {
     pub consumed: bool,
     pub focus_text_input: bool,
     pub recorded_edit: bool,
+}
+
+/// Lightweight hover info for a collapsed [`Shape::StickyNote`] badge in reader mode.
+#[derive(Debug, Clone)]
+pub struct HoveredStickyNote {
+    #[allow(dead_code)]
+    pub source: PageSourceId,
+    #[allow(dead_code)]
+    pub id: AnnotationId,
+    pub content: String,
+    pub badge_screen: iced::Rectangle,
+    pub style: AnnotationStyle,
+}
+
+/// Lightweight hit info for an in-document [`Shape::InternalLink`].
+#[derive(Debug, Clone)]
+pub struct HoveredInternalLink {
+    #[allow(dead_code)]
+    pub source: PageSourceId,
+    pub id: AnnotationId,
+    pub quads: Vec<(NormPoint, NormPoint)>,
+    pub target_source: PageSourceId,
+    pub target_top_norm: f32,
+    pub target_label: String,
+    pub anchor_screen: iced::Point,
 }
 
 /// Outcome returned by [`AnnotationState::pointer_up`].
@@ -202,6 +228,38 @@ impl AnnotationState {
         self.annotations.values().any(|list| !list.is_empty())
     }
 
+    /// Returns `true` when any visible page holds a `StickyNote` or `InternalLink`
+    /// that benefits from lightweight reader-mode hover previews.
+    pub fn has_hover_targets(&self) -> bool {
+        self.visible
+            && self.annotations.values().any(|list| {
+                list.iter().any(|ann| {
+                    matches!(
+                        ann.shape,
+                        Shape::StickyNote { .. } | Shape::InternalLink { .. }
+                    )
+                })
+            })
+    }
+
+    /// Opens an existing [`Shape::StickyNote`] by `(source, id)` for inline editing.
+    pub fn edit_sticky_note_by_id(
+        &mut self,
+        source: PageSourceId,
+        id: AnnotationId,
+        view: PageView,
+    ) -> bool {
+        let Some(ann) = self
+            .annotations
+            .get(&source)
+            .and_then(|list| list.iter().find(|a| a.id == id))
+            .cloned()
+        else {
+            return false;
+        };
+        self.open_existing_inline_edit(source, ann, view.paper_frame())
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.history.is_dirty()
             || (self.has_any_annotations() && self.visible != self.saved_visible)
@@ -270,7 +328,16 @@ impl AnnotationState {
                 let page_points = page_points_of(slot as u32);
                 let baked: Vec<Annotation> = list
                     .iter()
-                    .map(|ann| ann.baked(turns, crop, page_points))
+                    .map(|ann| {
+                        let mut baked = ann.baked(turns, crop, page_points);
+                        if let Shape::InternalLink { target_source, .. } = &mut baked.shape
+                            && let Some(new_slot) =
+                                sources.iter().position(|&s| s == *target_source)
+                        {
+                            *target_source = new_slot as u32;
+                        }
+                        baked
+                    })
                     .collect();
                 pages.insert(slot as u32, baked);
             }
@@ -591,7 +658,9 @@ impl AnnotationState {
         if let Some(edit) = &self.text_edit {
             let tool = match edit.target {
                 TextEditTarget::Text => ToolId::Text,
-                TextEditTarget::Bubble { .. } | TextEditTarget::MarginNote { .. } => ToolId::Bubble,
+                TextEditTarget::Bubble { .. }
+                | TextEditTarget::MarginNote { .. }
+                | TextEditTarget::StickyNote { .. } => ToolId::Bubble,
             };
             return Some(tool.descriptor());
         }
@@ -891,6 +960,229 @@ impl AnnotationState {
         });
     }
 
+    /// Opens an Adobe Acrobat-style compact sticky note anchored to the end of
+    /// `quads` (without widening the page). Hover previews Markdown/LaTeX; clicking
+    /// the badge re-opens the floating editor card.
+    pub fn begin_sticky_note(
+        &mut self,
+        source: PageSourceId,
+        view: PageView,
+        quads: Vec<(NormPoint, NormPoint)>,
+    ) {
+        if quads.is_empty() {
+            return;
+        }
+        if !self.visible {
+            self.visible = true;
+        }
+        self.history.break_coalesce();
+        self.cancel_drag();
+
+        let paper = view.paper_frame();
+        let mut style = AnnotationStyle::default_sticky_note();
+        style.font_family = self.style_for(ToolId::Bubble).font_family;
+
+        // Place the sticky note badge neatly near the top-right corner of the first quad
+        // so it sits right beside the highlighted phrase without covering text.
+        let (first_a, first_b) = quads[0];
+        let p0 = paper.norm_to_screen(first_a);
+        let p1 = paper.norm_to_screen(first_b);
+        let right_x = p0.x.max(p1.x);
+        let top_y = p0.y.min(p1.y);
+        let badge_side = paper.stroke_px(17.0).max(11.0);
+        let anchor_screen = Point::new(
+            (right_x + badge_side * 0.55).clamp(
+                paper.rect.x + badge_side * 0.6,
+                (paper.rect.x + paper.rect.width - badge_side * 0.6).max(paper.rect.x + 1.0),
+            ),
+            (top_y + badge_side * 0.25).clamp(
+                paper.rect.y + badge_side * 0.6,
+                (paper.rect.y + paper.rect.height - badge_side * 0.6).max(paper.rect.y + 1.0),
+            ),
+        );
+        let anchor = paper.screen_to_norm(anchor_screen);
+
+        self.selected = None;
+        self.text_edit = Some(ActiveTextEdit {
+            source,
+            editing_id: None,
+            anchor,
+            kind: TextKind::Point,
+            target: TextEditTarget::StickyNote { quads, anchor },
+            style,
+            page_rotation: view.rotation,
+            initial_rotation: 0.0,
+            content: text_editor::Content::new(),
+        });
+    }
+
+    /// Returns the topmost [`Shape::StickyNote`] whose badge icon is under `hit`.
+    pub fn sticky_note_badge_at(&self, hit: PageHit) -> Option<HoveredStickyNote> {
+        if !self.visible {
+            return None;
+        }
+        let list = self.annotations.get(&hit.source)?;
+        let paper = hit.view.paper_frame();
+        let p_paper = hit.view.screen_to_paper_screen(hit.point_screen);
+        let editing_id = self.active_text_edit().and_then(|e| e.editing_id);
+        list.iter().rev().find_map(|ann| {
+            if editing_id == Some(ann.id) {
+                return None;
+            }
+            let Shape::StickyNote {
+                anchor, content, ..
+            } = &ann.shape
+            else {
+                return None;
+            };
+            let badge_paper = super::model::sticky_note_badge_rect(*anchor, paper);
+            let pad = 4.5;
+            if p_paper.x >= badge_paper.x - pad
+                && p_paper.x <= badge_paper.x + badge_paper.width + pad
+                && p_paper.y >= badge_paper.y - pad
+                && p_paper.y <= badge_paper.y + badge_paper.height + pad
+            {
+                let tl = hit.view.paper_screen_to_screen(badge_paper.position());
+                let br = hit.view.paper_screen_to_screen(Point::new(
+                    badge_paper.x + badge_paper.width,
+                    badge_paper.y + badge_paper.height,
+                ));
+                let badge_screen = iced::Rectangle::new(
+                    Point::new(tl.x.min(br.x), tl.y.min(br.y)),
+                    iced::Size::new((br.x - tl.x).abs(), (br.y - tl.y).abs()),
+                );
+                Some(HoveredStickyNote {
+                    source: hit.source,
+                    id: ann.id,
+                    content: content.clone(),
+                    badge_screen,
+                    style: ann.style,
+                })
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Returns the topmost [`Shape::InternalLink`] under `hit`.
+    pub fn internal_link_at(&self, hit: PageHit) -> Option<HoveredInternalLink> {
+        if !self.visible {
+            return None;
+        }
+        let list = self.annotations.get(&hit.source)?;
+        let paper = hit.view.paper_frame();
+        let point = hit.view.screen_to_paper_vis(hit.point_screen);
+        let pad = paper.px_to_vis(2.5);
+        list.iter().rev().find_map(|ann| {
+            let Shape::InternalLink {
+                quads,
+                target_source,
+                target_top_norm,
+                target_label,
+            } = &ann.shape
+            else {
+                return None;
+            };
+            let hit_quad = quads.iter().find(|(a, b)| {
+                let r = VisRect::from_points(paper.norm_to_vis(*a), paper.norm_to_vis(*b));
+                r.inflate(pad, pad).contains(point)
+            });
+            let (qa, qb) = hit_quad?;
+            let p0 = hit.view.paper_norm_to_screen(*qa);
+            let p1 = hit.view.paper_norm_to_screen(*qb);
+            let anchor_screen = Point::new((p0.x + p1.x) * 0.5, p0.y.max(p1.y));
+            Some(HoveredInternalLink {
+                source: hit.source,
+                id: ann.id,
+                quads: quads.clone(),
+                target_source: *target_source,
+                target_top_norm: *target_top_norm,
+                target_label: target_label.clone(),
+                anchor_screen,
+            })
+        })
+    }
+
+    /// Creates a new [`Shape::InternalLink`] or updates an existing one's target
+    /// destination as a single undoable step.
+    pub fn add_or_update_internal_link(
+        &mut self,
+        source: PageSourceId,
+        quads: Vec<(NormPoint, NormPoint)>,
+        target_source: PageSourceId,
+        target_top_norm: f32,
+        target_label: String,
+        editing_id: Option<AnnotationId>,
+    ) -> bool {
+        if quads.is_empty() {
+            return false;
+        }
+        if !self.visible {
+            self.visible = true;
+        }
+        self.history.break_coalesce();
+        self.cancel_drag();
+
+        let clamped_top = target_top_norm.clamp(0.0, 1.0);
+        if let Some(id) = editing_id
+            && let Some(list) = self.annotations.get_mut(&source)
+            && let Some(slot) = list.iter_mut().find(|a| a.id == id)
+        {
+            let before = slot.clone();
+            let after = Annotation {
+                id,
+                shape: Shape::InternalLink {
+                    quads,
+                    target_source,
+                    target_top_norm: clamped_top,
+                    target_label,
+                },
+                style: before.style,
+                rotation: 0.0,
+            };
+            *slot = after.clone();
+            self.selected = Some((source, id));
+            self.history.push(AnnotationCommand::Replace {
+                source,
+                before,
+                after,
+            });
+            return true;
+        }
+
+        let id = self.allocate_id();
+        let ann = Annotation {
+            id,
+            shape: Shape::InternalLink {
+                quads,
+                target_source,
+                target_top_norm: clamped_top,
+                target_label,
+            },
+            style: AnnotationStyle::default_internal_link(),
+            rotation: 0.0,
+        };
+        self.annotations
+            .entry(source)
+            .or_default()
+            .push(ann.clone());
+        self.selected = Some((source, id));
+        self.history.push(AnnotationCommand::Add { source, ann });
+        true
+    }
+
+    /// Cancels and deletes the currently open inline text/sticky-note annotation.
+    pub fn delete_active_text_edit(&mut self) -> bool {
+        let Some(edit) = self.text_edit.take() else {
+            return false;
+        };
+        if let Some(id) = edit.editing_id {
+            self.remove_annotation(edit.source, id)
+        } else {
+            false
+        }
+    }
+
     /// Adds line-aligned text markup annotations (`Highlight`, `Underline`,
     /// `Squiggly`, or `Strikeout`) from a PDF text selection, recording a single
     /// undo step and leaving the newly added markup selected.
@@ -1036,7 +1328,10 @@ impl AnnotationState {
         let Some(slot) = list.iter_mut().find(|a| a.id == id) else {
             return false;
         };
-        if matches!(slot.shape, Shape::Highlight { .. }) {
+        if matches!(
+            slot.shape,
+            Shape::Highlight { .. } | Shape::InternalLink { .. }
+        ) {
             return false;
         }
         let before = slot.clone();
@@ -1350,6 +1645,11 @@ impl AnnotationState {
                 highlight_side,
                 box_side,
             },
+            TextEditTarget::StickyNote { quads, anchor } => Shape::StickyNote {
+                quads,
+                anchor,
+                content,
+            },
         };
         match edit.editing_id {
             Some(id) => {
@@ -1620,6 +1920,10 @@ impl AnnotationState {
             AnnotationMessage::DeleteSelected => {
                 effect.recorded_edit = self.delete_selected();
             }
+            AnnotationMessage::DeleteActiveTextEdit => {
+                effect.recorded_edit = self.delete_active_text_edit();
+                effect.focus_document = true;
+            }
             AnnotationMessage::TextEditAction(action) => {
                 if let Some(edit) = &mut self.text_edit {
                     edit.content.perform(action);
@@ -1646,7 +1950,9 @@ impl AnnotationState {
             apply(&mut edit.style);
             let tool = match edit.target {
                 TextEditTarget::Text => ToolId::Text,
-                TextEditTarget::Bubble { .. } | TextEditTarget::MarginNote { .. } => ToolId::Bubble,
+                TextEditTarget::Bubble { .. }
+                | TextEditTarget::MarginNote { .. }
+                | TextEditTarget::StickyNote { .. } => ToolId::Bubble,
             };
             let preset = self
                 .styles

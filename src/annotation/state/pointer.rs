@@ -13,8 +13,7 @@ use super::super::history::AnnotationCommand;
 use super::super::interaction::{
     AREA_TEXT_DRAG_PX, ActiveDrag, PageHit, PointerMods, SelectionHandle, TextEditTarget,
     bubble_tail_info, build_draw_annotation, drag_bubble_tail, drag_endpoint,
-    exceeded_move_threshold, hit_selection_handle, hit_topmost_annotation, hit_type_widget,
-    push_freehand_sample,
+    exceeded_move_threshold, hit_selection_handle, hit_topmost_annotation, push_freehand_sample,
 };
 use super::super::model::{
     Annotation, AnnotationId, PageSourceId, Shape, TextKind, TextMarkupKind,
@@ -25,7 +24,8 @@ use super::{AnnotationState, PointerDownOutcome, PointerUpOutcome};
 impl AnnotationState {
     /// Converts a selected text annotation between `TextKind::Point` and
     /// `TextKind::Area` in place (VectorCraft `typewidget.rs` double-click).
-    pub(super) fn toggle_text_kind(
+    #[allow(dead_code)]
+pub(super) fn toggle_text_kind(
         &mut self,
         source: PageSourceId,
         id: AnnotationId,
@@ -348,8 +348,54 @@ impl AnnotationState {
                 );
                 true
             }
+            Shape::StickyNote {
+                quads,
+                anchor,
+                content,
+            } => {
+                self.begin_text_edit(
+                    source,
+                    anchor,
+                    TextKind::Point,
+                    TextEditTarget::StickyNote { quads, anchor },
+                    Some(ann.id),
+                    content,
+                    ann.style,
+                    0,
+                    0.0,
+                );
+                true
+            }
             _ => false,
         }
+    }
+
+    /// Opens inline editing when clicking a [`Shape::StickyNote`] badge even outside
+    /// annotation mode (Adobe Acrobat sticky note behavior).
+    pub fn try_edit_sticky_note_at(&mut self, hit: PageHit) -> bool {
+        if !self.visible {
+            return false;
+        }
+        let paper = hit.view.paper_frame();
+        let target = self.annotations.get(&hit.source).and_then(|list| {
+            list.iter().rev().find(|ann| {
+                if let Shape::StickyNote { anchor, .. } = &ann.shape {
+                    let badge = super::super::model::sticky_note_badge_rect(*anchor, paper);
+                    let p = hit.view.screen_to_paper_screen(hit.point_screen);
+                    let pad = 4.5;
+                    p.x >= badge.x - pad
+                        && p.x <= badge.x + badge.width + pad
+                        && p.y >= badge.y - pad
+                        && p.y <= badge.y + badge.height + pad
+                } else {
+                    false
+                }
+            })
+        });
+        let Some(ann) = target.cloned() else {
+            return false;
+        };
+        self.open_existing_inline_edit(hit.source, ann, paper)
     }
 
     /// Opens inline editing when double-clicking a [`Shape::MarginNote`] card even outside
@@ -429,29 +475,6 @@ impl AnnotationState {
             return PointerDownOutcome::default();
         }
         let paper = hit.view.paper_frame();
-
-        // 0. VectorCraft `typewidget.rs`: clicking / double-clicking the Point↔Area
-        //    conversion circle beside a selected text box toggles its kind in place.
-        if self.visible
-            && let Some(sel_id) = self.selected_on(hit.source)
-            && let Some(selected_ann) = self
-                .annotations
-                .get(&hit.source)
-                .and_then(|list| list.iter().find(|a| a.id == sel_id))
-                .cloned()
-            && hit_type_widget(&selected_ann, hit.point_vis, paper, paper.page_points)
-        {
-            let recorded_edit = if double_click {
-                self.toggle_text_kind(hit.source, sel_id, hit)
-            } else {
-                false
-            };
-            return PointerDownOutcome {
-                consumed: true,
-                focus_text_input: false,
-                recorded_edit,
-            };
-        }
 
         // 1. If an annotation on this page is already selected and visible, check its
         //    bounding-box / endpoint / bubble-tail handles first across ALL tools
@@ -785,7 +808,10 @@ impl AnnotationState {
                 if double_click
                     && matches!(
                         original.shape,
-                        Shape::Text { .. } | Shape::Bubble { .. } | Shape::MarginNote { .. }
+                        Shape::Text { .. }
+                            | Shape::Bubble { .. }
+                            | Shape::MarginNote { .. }
+                            | Shape::StickyNote { .. }
                     )
                 {
                     let focused = self.open_existing_inline_edit(hit.source, original, paper);
@@ -797,7 +823,10 @@ impl AnnotationState {
                 }
                 let orig_index = list.iter().position(|a| a.id == hit_id).unwrap_or(0);
                 self.selected = Some((hit.source, hit_id));
-                if !matches!(original.shape, Shape::Highlight { .. }) {
+                if !matches!(
+                    original.shape,
+                    Shape::Highlight { .. } | Shape::InternalLink { .. }
+                ) {
                     self.drag = Some(ActiveDrag::Move {
                         source: hit.source,
                         orig_index,
@@ -1074,7 +1103,10 @@ impl AnnotationState {
                     (screen_pos.x - start_screen.x, screen_pos.y - start_screen.y)
                 };
 
-                let (dst_source, dst_view) = if matches!(original.shape, Shape::MarginNote { .. }) {
+                let (dst_source, dst_view) = if matches!(
+                    original.shape,
+                    Shape::MarginNote { .. } | Shape::StickyNote { .. }
+                ) {
                     (*source, *drag_origin_view)
                 } else {
                     match target {
@@ -1802,12 +1834,6 @@ impl AnnotationState {
                     .get(&hit.source)
                     .and_then(|list| list.iter().find(|a| a.id == sel_id))
             {
-                if hit_type_widget(ann, hit.point_vis, paper, paper.page_points) {
-                    return Some(custom(
-                        mouse::Interaction::Pointer,
-                        CustomCursor::TypeWidget,
-                    ));
-                }
                 if let Some(handle) = hit_selection_handle(
                     ann,
                     hit.point_vis,

@@ -15,8 +15,8 @@ mod types;
 mod update;
 
 use types::{
-    AsyncJobs, EyedropperState, InteractionState, LeaveAction, PendingEdit, PendingJob,
-    PendingPrint, ToolbarHover, UndoEntry, WindowRuntime,
+    AsyncJobs, EyedropperState, InteractionState, LeaveAction, PendingEdit,
+    PendingInternalLinkPick, PendingJob, PendingPrint, ToolbarHover, UndoEntry, WindowRuntime,
 };
 pub(crate) use types::{EditAnimation, EditKind, Opening, PageEditAnimation};
 pub use types::{
@@ -128,6 +128,12 @@ pub struct App {
     pub highlight_editor_hue: Option<f32>,
     /// Active screen pixel eyedropper state.
     pub eyedropper: Option<EyedropperState>,
+    /// Active target-picking state for adding or retargeting an in-document link.
+    pub pending_link_pick: Option<PendingInternalLinkPick>,
+    /// Currently hovered collapsed sticky note badge (for non-blocking preview card).
+    pub hovered_sticky: Option<crate::annotation::HoveredStickyNote>,
+    /// Currently hovered internal link (for destination tooltip pill).
+    pub hovered_link: Option<crate::annotation::HoveredInternalLink>,
 }
 
 /// Time window within which consecutive OS `FileDropped` events are treated as
@@ -326,6 +332,9 @@ impl App {
             highlight_editor_hex: String::new(),
             highlight_editor_hue: None,
             eyedropper: None,
+            pending_link_pick: None,
+            hovered_sticky: None,
+            hovered_link: None,
         };
 
         if !cfg!(test) {

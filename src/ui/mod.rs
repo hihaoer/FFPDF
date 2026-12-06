@@ -239,6 +239,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                     order: &app.tab.viewer_order,
                     edits: app.tab.edits.current(),
                     hand_tool: app.is_hand_mode(),
+                    link_picking: app.pending_link_pick.is_some(),
                 }),
                 Message::Viewer,
             ),
@@ -280,8 +281,51 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
                     .padding(padding),
             );
         }
+        if let Some(hover_overlay) = crate::annotation::ui::hover_overlays(app, size) {
+            below_chrome = below_chrome.push(hover_overlay);
+        }
         if let Some(text_overlay) = crate::annotation::ui::text_editor_overlay(app, size) {
             below_chrome = below_chrome.push(text_overlay);
+        }
+        if app.pending_link_pick.is_some() && !app.immersive && !app.presenting() {
+            let lang = app.language;
+            let cancel_btn = button(
+                text(lang.pick("取消 (Esc)", "Cancel (Esc)"))
+                    .size(theme::TEXT_SMALL)
+                    .color(palette.text),
+            )
+            .padding([4, 10])
+            .on_press(Message::CancelLinkPick)
+            .style(move |_, status| theme::ghost_button(palette, status, false));
+
+            let banner = container(
+                row![
+                    text(lang.pick(
+                        "选择跳转目标：滚动或点目录前往目标页，单击目标文本行即可建立跳转",
+                        "Pick link target: scroll or navigate to target page, then click the target text line",
+                    ))
+                    .size(theme::TEXT_SMALL)
+                    .font(crate::annotation::model::FontChoice::DEFAULT.to_iced_strong())
+                    .color(palette.text),
+                    cancel_btn,
+                ]
+                .spacing(12)
+                .align_y(Center),
+            )
+            .padding([7, 14])
+            .style(move |_| theme::solid_capsule(palette));
+
+            below_chrome = below_chrome.push(
+                container(banner)
+                    .width(Fill)
+                    .height(Fill)
+                    .align_x(Center)
+                    .align_y(iced::Top)
+                    .padding(Padding {
+                        top: top_layout.content_top + 12.0,
+                        ..Padding::ZERO
+                    }),
+            );
         }
     } else if app.tab.opening.is_some() {
         below_chrome = below_chrome.push(space().width(Fill).height(Fill));
@@ -1174,6 +1218,11 @@ fn more_menu(app: &App, available_width: f32) -> Element<'_, Message> {
                 lang.pick("压缩 PDF…", "Compress PDF…"),
                 "",
                 ready.then_some(Message::Compact),
+            ),
+            primary_item(
+                lang.pick("PDF 解密与去限制…", "Unlock & Strip Restrictions…"),
+                "",
+                (!app.document_busy()).then_some(Message::ShowUnlockDialog),
             ),
             primary_item(
                 lang.pick("导出…", "Export…"),

@@ -20,6 +20,7 @@ pub enum Kind {
     Settings,
     About,
     HiddenOptions,
+    UnlockPdf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +97,13 @@ pub struct State {
     pub estimate: Option<Result<u64, String>>,
     pub choosing: bool,
     pub original_bytes: Option<u64>,
+    pub unlock_input: Option<std::path::PathBuf>,
+    pub unlock_password: String,
+    pub unlock_remove_encryption: bool,
+    pub unlock_remove_signatures: bool,
+    pub unlock_remove_sig_appearances: bool,
+    pub unlock_running: bool,
+    pub unlock_result: Option<Result<crate::engine::unlock::UnlockSummary, String>>,
 }
 
 impl State {
@@ -117,6 +125,13 @@ impl State {
             estimate: None,
             choosing: false,
             original_bytes: None,
+            unlock_input: None,
+            unlock_password: String::new(),
+            unlock_remove_encryption: true,
+            unlock_remove_signatures: true,
+            unlock_remove_sig_appearances: false,
+            unlock_running: false,
+            unlock_result: None,
         }
     }
     pub fn export_pages(&self) -> Option<Vec<u32>> {
@@ -129,6 +144,7 @@ impl State {
             | Kind::Settings
             | Kind::About
             | Kind::HiddenOptions
+            | Kind::UnlockPdf
             | Kind::DeletePages
             | Kind::InsertBlankPages => Operation::Compact,
             Kind::Compress if !self.image_pdf => Operation::Compact,
@@ -317,6 +333,7 @@ fn dialog_title(kind: Kind, lang: Language) -> &'static str {
         Kind::Settings => lang.pick("设置", "Settings"),
         Kind::About => lang.pick("关于", "About"),
         Kind::HiddenOptions => lang.pick("隐藏选项", "Hidden Options"),
+        Kind::UnlockPdf => lang.pick("PDF 解密与去限制", "Unlock & Strip Restrictions"),
     }
 }
 
@@ -331,6 +348,7 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
         Kind::Settings => view_settings(app, content),
         Kind::About => view_about(app, content),
         Kind::HiddenOptions => view_hidden_options(app, content),
+        Kind::UnlockPdf => view_unlock_pdf(app, state, content),
         Kind::Leave => view_leave(app, content),
         Kind::DeletePages => view_delete_pages(app, state, content),
         Kind::InsertBlankPages => view_insert_blank_pages(app, state, content),
@@ -1290,6 +1308,345 @@ fn view_insert_blank_pages<'a>(
         row![
             space().width(Fill),
             secondary_button(p, lang.pick("取消", "Cancel"), Message::DialogClose),
+            confirm_btn,
+        ]
+        .spacing(8)
+        .align_y(Center),
+    )
+}
+
+fn view_unlock_pdf<'a>(
+    app: &'a App,
+    state: &'a State,
+    mut content: Column<'a, Message>,
+) -> Column<'a, Message> {
+    let p = app.palette;
+    let lang = app.language;
+    let busy = state.choosing || state.unlock_running;
+
+    // 1. Source PDF file picker card
+    let current_doc_path = app.tab.viewer.document().map(|d| d.path.as_path());
+    let file_display = match &state.unlock_input {
+        Some(path) => path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| path.display().to_string()),
+        None => lang
+            .pick("尚未选择 PDF 文件", "No PDF file selected")
+            .to_string(),
+    };
+    let path_sub = state
+        .unlock_input
+        .as_ref()
+        .and_then(|path| path.parent())
+        .map(|parent| parent.display().to_string())
+        .unwrap_or_default();
+
+    let mut file_actions = row![].spacing(6).align_y(Center);
+    if let Some(cur_path) = current_doc_path
+        && state.unlock_input.as_deref() != Some(cur_path)
+    {
+        file_actions = file_actions.push(
+            button(
+                text(lang.pick("使用当前文档", "Use Current"))
+                    .size(11.5)
+                    .color(p.text),
+            )
+            .padding([5, 10])
+            .on_press_maybe((!busy).then_some(Message::DialogUnlockUseCurrent))
+            .style(move |_, status| theme::ghost_button(p, status, false)),
+        );
+    }
+    file_actions = file_actions.push(
+        button(
+            text(lang.pick("选择 PDF…", "Choose PDF…"))
+                .size(11.5)
+                .color(p.text),
+        )
+        .padding([5, 10])
+        .on_press_maybe((!busy).then_some(Message::DialogUnlockPickInput))
+        .style(move |_, status| theme::ghost_button(p, status, false)),
+    );
+
+    let file_card = container(
+        row![
+            column![
+                text(file_display)
+                    .size(12.5)
+                    .font(super::strong())
+                    .color(if state.unlock_input.is_some() {
+                        p.text
+                    } else {
+                        p.muted
+                    }),
+                if path_sub.is_empty() {
+                    Element::from(space().height(0))
+                } else {
+                    text(path_sub).size(11).color(p.muted).into()
+                },
+            ]
+            .spacing(2)
+            .width(Fill),
+            file_actions,
+        ]
+        .spacing(10)
+        .align_y(Center),
+    )
+    .width(Fill)
+    .padding([10, 12])
+    .style(move |_| container::Style {
+        background: Some(p.raised.into()),
+        border: iced::Border {
+            color: p.border,
+            width: 1.0,
+            radius: p.radii().control.into(),
+        },
+        ..Default::default()
+    });
+
+    content = content.push(field(note(lang.pick("源 PDF 文件", "Source PDF"), p), file_card));
+
+    // 2. Optional open password
+    let pw_input = text_input(
+        lang.pick(
+            "仅解除打印/编辑限制或移除数字签名时可留空",
+            "Leave blank if no open password is required",
+        ),
+        &state.unlock_password,
+    )
+    .secure(true)
+    .on_input(Message::DialogUnlockPassword)
+    .on_submit(Message::DialogConfirm)
+    .size(12.5)
+    .padding([7, 10])
+    .width(Fill)
+    .style(move |_, status| theme::input(p, status));
+
+    content = content.push(field(
+        note(lang.pick("打开密码（可选）", "Open password (optional)"), p),
+        pw_input,
+    ));
+
+    // 3. Unlock option toggle rows
+    let option_row = |title_str: &'static str,
+                      sub_str: &'static str,
+                      checked: bool,
+                      enabled: bool,
+                      msg: Message|
+     -> Element<'a, Message> {
+        let check_box = container(
+            text(if checked { "✓" } else { "" })
+                .size(11.5)
+                .font(super::strong())
+                .color(p.on_accent),
+        )
+        .width(18)
+        .height(18)
+        .center_x(18)
+        .center_y(18)
+        .style(move |_| container::Style {
+            background: Some(
+                if checked {
+                    if enabled {
+                        p.accent
+                    } else {
+                        Color {
+                            a: 0.45,
+                            ..p.accent
+                        }
+                    }
+                } else {
+                    p.surface
+                }
+                .into(),
+            ),
+            border: iced::Border {
+                color: if checked { p.accent } else { p.border },
+                width: 1.0,
+                radius: iced::border::radius(4.0),
+            },
+            ..Default::default()
+        });
+
+        let row_body = row![
+            check_box,
+            column![
+                text(title_str).size(12.5).color(if enabled {
+                    p.text
+                } else {
+                    p.faint
+                }),
+                text(sub_str).size(11.0).color(if enabled {
+                    p.muted
+                } else {
+                    p.faint
+                }),
+            ]
+            .spacing(2)
+            .width(Fill),
+        ]
+        .spacing(10)
+        .align_y(Center);
+
+        button(row_body)
+            .width(Fill)
+            .padding([8, 10])
+            .on_press_maybe(enabled.then_some(msg))
+            .style(move |_, status| {
+                let hovered = enabled
+                    && matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(
+                        if hovered {
+                            p.hover
+                        } else {
+                            p.raised
+                        }
+                        .into(),
+                    ),
+                    border: iced::Border {
+                        color: p.border,
+                        width: 1.0,
+                        radius: p.radii().control.into(),
+                    },
+                    ..button::Style::default()
+                }
+            })
+            .into()
+    };
+
+    let options_col = column![
+        option_row(
+            lang.pick("解除加密与权限限制", "Remove encryption & permissions"),
+            lang.pick(
+                "去除打开密码及打印、复制、编辑、批注等权限限制",
+                "Strip open password and print/copy/edit/comment restrictions",
+            ),
+            state.unlock_remove_encryption,
+            !busy,
+            Message::DialogUnlockToggleEncryption(!state.unlock_remove_encryption),
+        ),
+        option_row(
+            lang.pick("移除数字签名与保护锁", "Remove digital signatures & locks"),
+            lang.pick(
+                "清除数字签名认证、/Perms 文档锁与表单只读限制",
+                "Strip /FT /Sig digital signatures, /Perms & /DocMDP locks",
+            ),
+            state.unlock_remove_signatures,
+            !busy,
+            Message::DialogUnlockToggleSignatures(!state.unlock_remove_signatures),
+        ),
+        option_row(
+            lang.pick(
+                "同时删除页面上的可见签名印章",
+                "Also delete visible signature stamps",
+            ),
+            lang.pick(
+                "不勾选则保留印章图案，仅解除签名校验与锁定",
+                "Unchecked keeps visible seal artwork as static stamps",
+            ),
+            state.unlock_remove_sig_appearances && state.unlock_remove_signatures,
+            !busy && state.unlock_remove_signatures,
+            Message::DialogUnlockToggleSigAppearances(!state.unlock_remove_sig_appearances),
+        ),
+    ]
+    .spacing(8)
+    .width(Fill);
+
+    content = content.push(field(note(lang.pick("处理项目", "Options"), p), options_col));
+
+    // 4. Inline result feedback banner (success with quick open button, or error)
+    if let Some(result) = &state.unlock_result {
+        let banner: Element<'a, Message> = match result {
+            Ok(summary) => {
+                let out_name = summary
+                    .output_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("unlocked.pdf")
+                    .to_string();
+                let open_path = summary.output_path.clone();
+                let desc = summary.describe(lang);
+                container(
+                    row![
+                        column![
+                            text(desc)
+                                .size(12.0)
+                                .font(super::strong())
+                                .color(Color::from_rgb(0.11, 0.56, 0.30)),
+                            text(out_name).size(11.0).color(p.muted),
+                        ]
+                        .spacing(2)
+                        .width(Fill),
+                        button(
+                            text(lang.pick("立即打开", "Open Now"))
+                                .size(11.5)
+                                .font(super::strong())
+                                .color(p.on_accent),
+                        )
+                        .padding([6, 12])
+                        .on_press(Message::DialogUnlockOpenOutput(open_path))
+                        .style(move |_, status| theme::primary_button(p, status)),
+                    ]
+                    .spacing(10)
+                    .align_y(Center),
+                )
+                .width(Fill)
+                .padding([10, 12])
+                .style(move |_| container::Style {
+                    background: Some(Color::from_rgba(0.16, 0.72, 0.38, 0.12).into()),
+                    border: iced::Border {
+                        color: Color::from_rgba(0.16, 0.72, 0.38, 0.45),
+                        width: 1.0,
+                        radius: p.radii().control.into(),
+                    },
+                    ..Default::default()
+                })
+                .into()
+            }
+            Err(err) => container(
+                text(err)
+                    .size(12.0)
+                    .line_height(1.5)
+                    .color(Color::from_rgb(0.84, 0.22, 0.20)),
+            )
+            .width(Fill)
+            .padding([10, 12])
+            .style(move |_| container::Style {
+                background: Some(Color::from_rgba(0.88, 0.24, 0.22, 0.10).into()),
+                border: iced::Border {
+                    color: Color::from_rgba(0.88, 0.24, 0.22, 0.40),
+                    width: 1.0,
+                    radius: p.radii().control.into(),
+                },
+                ..Default::default()
+            })
+            .into(),
+        };
+        content = content.push(banner);
+    }
+
+    let can_run = !busy
+        && state.unlock_input.is_some()
+        && (state.unlock_remove_encryption || state.unlock_remove_signatures);
+
+    let confirm_label = if state.unlock_running {
+        lang.pick("正在解锁…", "Unlocking…")
+    } else {
+        lang.pick("解密并另存为…", "Unlock & Save As…")
+    };
+    let confirm_btn = super::tactile::press_bounce(
+        button(text(confirm_label).size(12).font(super::strong()))
+            .padding([8, 16])
+            .on_press_maybe(can_run.then_some(Message::DialogConfirm))
+            .style(move |_, status| theme::primary_button(p, status)),
+    );
+
+    content.push(rule(p)).push(
+        row![
+            space().width(Fill),
+            secondary_button(p, lang.pick("关闭", "Close"), Message::DialogClose),
             confirm_btn,
         ]
         .spacing(8)

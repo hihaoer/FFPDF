@@ -226,6 +226,7 @@ fn hand_tool_left_drag_pans_without_selecting_or_clicking() {
         order: &order,
         edits: &edits,
         hand_tool: true,
+        link_picking: false,
     };
     let mut simulator = iced_test::Simulator::with_size(
         iced::Settings::default(),
@@ -2171,6 +2172,7 @@ fn offscreen_previous_page_annotations_do_not_corrupt_next_page_freehand_or_hand
             order: &order,
             edits: &edits,
             hand_tool: false,
+            link_picking: false,
         };
 
         let mut ui = iced_test::Simulator::with_size(
