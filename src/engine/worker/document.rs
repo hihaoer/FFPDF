@@ -138,31 +138,40 @@ impl<'p> Session<'_, 'p> {
                 crate::i18n::Language::Zh => format!("无法重新打开保存后的 PDF：{error}"),
                 crate::i18n::Language::En => format!("Could not reopen saved PDF: {error}"),
             })?;
-        let _ = crate::annotation::pdf_sync::extract_and_strip_annotations(&mut reopened);
+        let _ = crate::annotation::pdf_sync::extract_and_strip_annotations_from_path(
+            &mut reopened,
+            Some(dest),
+        );
         self.document = reopened;
         self.reset_document_state(self.info.pages.len());
         Ok(())
     }
 
-    pub(super) fn document_with_annotations(
+    /// Serializes the active document into a PDF byte stream with pure-vector
+    /// ISO 32000-1 annotations and/or updated `/Outlines` injected in a single
+    /// `lopdf` pass (avoiding any PDFium re-parse or second serialization).
+    pub(super) fn serialize_with_annotations_and_outlines(
         &self,
         annotations: Option<&crate::annotation::rasterize::AnnotationExportSnapshot>,
-    ) -> Result<Option<PdfDocument<'p>>, String> {
-        let Some(snapshot) = annotations.filter(|s| s.has_any_payload()) else {
-            return Ok(None);
-        };
-        let bytes = self.document.save_to_bytes().map_err(|e| e.to_string())?;
-        let mut copy = self
-            .pdfium
-            .load_pdf_from_byte_vec(bytes, None)
-            .map_err(|e| e.to_string())?;
-        crate::annotation::pdf_sync::apply_annotations_to_document(
-            self.pdfium,
-            &mut copy,
-            snapshot,
-            crate::annotation::rasterize::STAMP_DPI,
-        )?;
-        Ok(Some(copy))
+        include_outlines: bool,
+    ) -> Result<Vec<u8>, String> {
+        let active_snap = annotations.filter(|s| s.has_any_payload());
+        let bases = active_snap
+            .map(|snap| crate::annotation::pdf_sync::probe_document_bases(&self.document, snap))
+            .unwrap_or_default();
+        let raw_bytes = self.document.save_to_bytes().map_err(|e| e.to_string())?;
+        if active_snap.is_none() && !include_outlines {
+            return Ok(raw_bytes);
+        }
+        let page_heights: Vec<f32> = self.info.pages.iter().map(|p| p.height).collect();
+        let outline_arg =
+            include_outlines.then_some((self.info.outline.as_slice(), page_heights.as_slice()));
+        crate::annotation::pdf_sync::write_annotations_and_outlines_to_pdf_bytes(
+            &raw_bytes,
+            &bases,
+            active_snap,
+            outline_arg,
+        )
     }
 
     pub(super) fn set_outline(&mut self, doc: u64, outline: Vec<OutlineItem>) {
@@ -196,42 +205,25 @@ impl<'p> Session<'_, 'p> {
             )
             .into());
         }
-        let stamped = self.document_with_annotations(annotations.as_ref())?;
-        let doc_to_save = stamped.as_ref().unwrap_or(&self.document);
-        if self.outline_dirty {
-            let raw_bytes = doc_to_save.save_to_bytes().map_err(|e| e.to_string())?;
-            let page_heights: Vec<f32> = self.info.pages.iter().map(|p| p.height).collect();
-            let final_bytes = match crate::engine::outline_pdf::write_outlines_to_pdf_bytes(
-                &raw_bytes,
-                &self.info.outline,
-                &page_heights,
-            ) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    log::warn!(
-                        "could not write PDF /Outlines via lopdf ({error}); saving without outline update"
-                    );
-                    raw_bytes
-                }
-            };
+        let needs_lopdf =
+            annotations.as_ref().is_some_and(|s| s.has_any_payload()) || self.outline_dirty;
+        if needs_lopdf {
+            let final_bytes = self
+                .serialize_with_annotations_and_outlines(annotations.as_ref(), self.outline_dirty)?;
             if same_file(&dest, &self.info.path) {
                 let temp = stage_save_bytes(&final_bytes, &dest)?;
-                drop(stamped);
                 self.replace_document(&temp, &dest)?;
             } else {
-                atomic_write(&dest, &final_bytes).map_err(|error| {
-                    match crate::i18n::current() {
-                        crate::i18n::Language::Zh => format!("无法写入 PDF：{error}"),
-                        crate::i18n::Language::En => format!("Could not write PDF: {error}"),
-                    }
+                atomic_write(&dest, &final_bytes).map_err(|error| match crate::i18n::current() {
+                    crate::i18n::Language::Zh => format!("无法写入 PDF：{error}"),
+                    crate::i18n::Language::En => format!("Could not write PDF: {error}"),
                 })?;
             }
         } else if same_file(&dest, &self.info.path) {
-            let temp = stage_save(doc_to_save, &dest)?;
-            drop(stamped);
+            let temp = stage_save(&self.document, &dest)?;
             self.replace_document(&temp, &dest)?;
         } else {
-            atomic_save(doc_to_save, &dest)?;
+            atomic_save(&self.document, &dest)?;
         }
 
         let info = Arc::new(self.saved_info(&dest));
@@ -484,21 +476,26 @@ impl<'p> Session<'_, 'p> {
                 ImportSource::Blank {
                     width_pt,
                     height_pt,
+                    count,
                 } => {
-                    if first_source == u16::MAX as u32 {
+                    let add = (*count).clamp(1, 200);
+                    if first_source.saturating_add(add) > u16::MAX as u32 {
                         return Err(crate::i18n::pick(
                             "PDF 页数超出支持范围",
                             "PDF exceeds the maximum supported page count",
                         )
                         .into());
                     }
-                    combined
-                        .pages_mut()
-                        .create_page_at_end(PdfPagePaperSize::Custom(
-                            PdfPoints::new(width_pt.max(72.0)),
-                            PdfPoints::new(height_pt.max(72.0)),
-                        ))
-                        .map_err(|e| e.to_string())?;
+                    let paper = PdfPagePaperSize::Custom(
+                        PdfPoints::new(width_pt.max(72.0)),
+                        PdfPoints::new(height_pt.max(72.0)),
+                    );
+                    for _ in 0..add {
+                        combined
+                            .pages_mut()
+                            .create_page_at_end(paper)
+                            .map_err(|e| e.to_string())?;
+                    }
                 }
                 ImportSource::ClonePage { source, rotation } => {
                     if first_source == u16::MAX as u32 {

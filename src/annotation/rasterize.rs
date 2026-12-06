@@ -30,9 +30,11 @@ use super::model::{
 };
 use super::paths;
 
-/// Default DPI for PDF Stamp appearance bitmaps (3x PDF points = crisp on 4K/Retina & print).
+/// Default DPI for PDF Stamp appearance bitmaps (retained for rasterizer tests).
+#[cfg(test)]
 pub const STAMP_DPI: f32 = 216.0;
 /// Maximum pixel dimension for a single page's tight-bounds Stamp appearance bitmap.
+#[cfg(test)]
 const MAX_STAMP_SIDE_PX: f32 = 4096.0;
 
 /// Slot-indexed snapshot of annotations prepared on the UI thread (with user rotations
@@ -118,6 +120,7 @@ pub fn composite_annotations_onto_rgb(
 /// Renders all `annotations` on a page into a tight-bounds transparent `Pixmap` at `dpi`,
 /// returning `(crop_rect_in_top_left_pdf_points, pixmap)` ready for embedding into a PDF
 /// Stamp annotation.
+#[cfg(test)]
 pub fn render_annotations_tight_pixmap(
     annotations: &[Annotation],
     page_points: Size,

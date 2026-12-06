@@ -5544,72 +5544,198 @@ fn font_choice_roundtrips_json_and_updates_active_text_annotation() {
 }
 
 #[test]
-fn outline_inserts_under_matching_page_renames_and_reorders_within_same_page() {
-    use crate::app::update::input::{insert_outline_item_by_page, reorder_outline_within_page};
+fn outline_inserts_by_page_and_vertical_top_renames_and_reorders_freely() {
+    use crate::app::update::input::{insert_outline_item_by_page, reorder_outline_item};
 
     let mut outline = vec![
         engine::OutlineItem {
             title: "Ch1".into(),
             depth: 0,
             page: Some(0),
-            top: None,
+            top: Some(50.0),
         },
         engine::OutlineItem {
-            title: "Ch2".into(),
+            title: "Ch2 Top".into(),
             depth: 0,
             page: Some(2),
-            top: None,
+            top: Some(100.0),
+        },
+        engine::OutlineItem {
+            title: "Ch2 Bottom".into(),
+            depth: 0,
+            page: Some(2),
+            top: Some(500.0),
         },
         engine::OutlineItem {
             title: "Ch3".into(),
             depth: 0,
             page: Some(5),
-            top: None,
+            top: Some(80.0),
         },
     ];
 
-    // Adding a bookmark on page 2 inserts directly beneath Ch2 (index 2), NOT at the end.
-    let idx_a = insert_outline_item_by_page(
+    // Adding a bookmark at y=280 on page 2 inserts BETWEEN Ch2 Top (100) and Ch2 Bottom (500)!
+    let idx_mid = insert_outline_item_by_page(
         &mut outline,
         engine::OutlineItem {
-            title: "Note A".into(),
+            title: "Ch2 Middle".into(),
             depth: 0,
             page: Some(2),
-            top: None,
+            top: Some(280.0),
         },
     );
-    assert_eq!(idx_a, 2);
-    assert_eq!(outline[2].title, "Note A");
-    assert_eq!(outline[3].title, "Ch3");
+    assert_eq!(idx_mid, 2);
+    assert_eq!(outline[2].title, "Ch2 Middle");
+    assert_eq!(outline[3].title, "Ch2 Bottom");
 
-    // Adding another bookmark on page 2 inserts right beneath Note A.
-    let idx_b = insert_outline_item_by_page(
+    // Adding another bookmark lower on page 2 (y=680) lands after Ch2 Bottom.
+    let idx_low = insert_outline_item_by_page(
         &mut outline,
         engine::OutlineItem {
-            title: "Note B".into(),
+            title: "Ch2 Footer".into(),
             depth: 0,
             page: Some(2),
-            top: None,
+            top: Some(680.0),
         },
     );
-    assert_eq!(idx_b, 3);
+    assert_eq!(idx_low, 4);
 
-    // Reordering within the same page succeeds; crossing to another page is refused.
-    assert!(reorder_outline_within_page(&mut outline, 3, 2));
-    assert_eq!(outline[2].title, "Note B");
-    assert_eq!(outline[3].title, "Note A");
-    assert!(!reorder_outline_within_page(&mut outline, 2, 0));
+    // Free dragging works both within the same page AND across any pages in the list.
+    assert!(reorder_outline_item(&mut outline, 4, 2));
+    assert_eq!(outline[2].title, "Ch2 Footer");
+    assert!(reorder_outline_item(&mut outline, 2, 0));
+    assert_eq!(outline[0].title, "Ch2 Footer");
 
-    // Live rename flow in App updates the bookmark title and marks outline dirty.
+    // Live rename + AddCurrentPageOutline opens the Outline sidebar tab automatically.
     let (mut app, _) = App::boot(Options::default());
     app.open(fixture_path());
     settle(&mut app, |a| a.document().is_some());
     app.apply_outline_update(outline);
-    let _ = app.update(Message::OutlineRenameStart(2));
-    let _ = app.update(Message::OutlineRenameInput("Renamed Note B".into()));
+    let _ = app.update(Message::OutlineRenameStart(0));
+    let _ = app.update(Message::OutlineRenameInput("Renamed Bookmark".into()));
     let _ = app.update(Message::OutlineRenameCommit);
-    assert_eq!(app.document().unwrap().outline[2].title, "Renamed Note B");
+    assert_eq!(app.document().unwrap().outline[0].title, "Renamed Bookmark");
     assert!(app.tab.outline_dirty);
+
+    app.sidebar.open = false;
+    app.sidebar.tab = ui::sidebar::Tab::Pages;
+    let _ = app.update(Message::AddCurrentPageOutline);
+    assert!(app.sidebar.open);
+    assert_eq!(app.sidebar.tab, ui::sidebar::Tab::Outline);
+}
+
+#[test]
+fn margin_note_card_translation_moves_leader_control_points_together() {
+    use crate::annotation::geometry::NormPoint;
+    use crate::annotation::model::{AnchorSide, Annotation, AnnotationId, AnnotationStyle, Shape};
+
+    let orig_quad = (NormPoint::new(0.10, 0.20), NormPoint::new(0.45, 0.23));
+    let orig_cp = NormPoint::new(0.60, 0.28);
+    let ann = Annotation {
+        id: AnnotationId(88),
+        shape: Shape::MarginNote {
+            quads: vec![orig_quad],
+            box_a: NormPoint::new(0.72, 0.20),
+            box_b: NormPoint::new(0.95, 0.34),
+            content: "批注内容".into(),
+            control_points: vec![orig_cp],
+            highlight_side: AnchorSide::Right,
+            box_side: AnchorSide::Left,
+        },
+        style: AnnotationStyle::default_margin_note(),
+        rotation: 0.0,
+    };
+
+    let tf = crate::annotation::geometry::PaperFrame::identity(
+        iced::Rectangle::new(Point::ORIGIN, Size::new(500.0, 500.0)),
+        Size::new(500.0, 500.0),
+    );
+    let moved = ann.translated(tf, 0.05, 0.12);
+    match moved.shape {
+        Shape::MarginNote {
+            quads,
+            box_a,
+            control_points,
+            ..
+        } => {
+            // Source text highlight stays anchored while card and leader control points move together.
+            assert_eq!(quads, vec![orig_quad]);
+            assert!((box_a.x - 0.77).abs() < 1e-5);
+            assert!((box_a.y - 0.32).abs() < 1e-5);
+            assert_eq!(control_points.len(), 1);
+            assert!((control_points[0].x - 0.65).abs() < 1e-5);
+            assert!((control_points[0].y - 0.40).abs() < 1e-5);
+        }
+        other => panic!("expected MarginNote, got {other:?}"),
+    }
+}
+
+#[test]
+fn viewer_blank_context_menu_offers_fit_width_and_fit_page() {
+    let (mut app, _) = App::boot(Options::default());
+    app.open(fixture_path());
+    settle(&mut app, |a| a.document().is_some());
+
+    let _ = app.update(Message::Viewer(ui::viewer::Interaction::ContextMenu {
+        at: Point::new(120.0, 120.0),
+        window_at: Point::new(220.0, 220.0),
+    }));
+    assert!(matches!(
+        app.context_menu,
+        Some(ui::context_menu::ContextMenu::ViewerPage { .. })
+    ));
+
+    let _ = app.update(Message::ContextMenuAction(
+        ui::context_menu::Action::FitPage,
+    ));
+    assert!(app.context_menu.is_none());
+    assert_eq!(app.tab.viewer.fit(), ui::viewer::Fit::Page);
+
+    let _ = app.update(Message::Viewer(ui::viewer::Interaction::ContextMenu {
+        at: Point::new(120.0, 120.0),
+        window_at: Point::new(220.0, 220.0),
+    }));
+    let _ = app.update(Message::ContextMenuAction(
+        ui::context_menu::Action::FitWidth,
+    ));
+    assert_eq!(app.tab.viewer.fit(), ui::viewer::Fit::Width);
+}
+
+#[test]
+fn sidebar_delete_pages_and_insert_blank_dialogs_configure_cleanly() {
+    let (mut app, _) = App::boot(Options::default());
+    app.open(fixture_path());
+    settle(&mut app, |a| a.document().is_some());
+    let total = app.tab.viewer.page_count();
+    assert!(total >= 2);
+
+    // Delete multi-pages dialog initializes with current page and updates range input.
+    let _ = app.update(Message::ShowDeletePagesDialog);
+    let dlg = app.dialog.as_ref().expect("delete pages dialog");
+    assert_eq!(dlg.kind, ui::dialog::Kind::DeletePages);
+    assert_eq!(dlg.selected_pages, vec![0]);
+
+    let _ = app.update(Message::DialogPageRangeInput("1, 2".into()));
+    assert_eq!(app.dialog.as_ref().unwrap().selected_pages, vec![0, 1]);
+    let _ = app.update(Message::DialogClose);
+
+    // Insert blank pages dialog supports custom position, count, and paper size.
+    let _ = app.update(Message::ShowInsertBlankDialog);
+    let dlg = app.dialog.as_ref().expect("insert blank dialog");
+    assert_eq!(dlg.kind, ui::dialog::Kind::InsertBlankPages);
+    assert_eq!(dlg.blank_count, 1);
+
+    let _ = app.update(Message::DialogBlankPosition(
+        ui::dialog::BlankInsertPosition::BeforeCurrent,
+    ));
+    let _ = app.update(Message::DialogBlankCount(3));
+    let _ = app.update(Message::DialogBlankPaper(
+        ui::dialog::BlankPaperSize::A4Landscape,
+    ));
+    let dlg = app.dialog.as_ref().unwrap();
+    assert_eq!(dlg.blank_position, ui::dialog::BlankInsertPosition::BeforeCurrent);
+    assert_eq!(dlg.blank_count, 3);
+    assert_eq!(dlg.blank_paper, ui::dialog::BlankPaperSize::A4Landscape);
 }
 
 #[test]

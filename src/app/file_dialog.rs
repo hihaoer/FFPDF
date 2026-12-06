@@ -39,6 +39,19 @@ impl App {
             state.quality = prefs.jpg_quality;
             state.selected_pages = self.target_slots();
             state.range_input = crate::ui::expand::format_page_range(&state.selected_pages);
+        } else if kind == dialog::Kind::DeletePages {
+            let page_count = self.tab.viewer.page_count();
+            let mut slots = self.target_slots();
+            slots.retain(|&s| s < page_count);
+            slots.sort_unstable();
+            slots.dedup();
+            state.selected_pages = slots;
+            state.range_input = crate::ui::expand::format_page_range(&state.selected_pages);
+        } else if kind == dialog::Kind::InsertBlankPages {
+            state.blank_position = dialog::BlankInsertPosition::AfterCurrent;
+            state.blank_after_page = (self.current_page() + 1).to_string();
+            state.blank_count = 1;
+            state.blank_paper = dialog::BlankPaperSize::MatchCurrent;
         }
         state.original_bytes = self
             .document()
@@ -156,11 +169,13 @@ impl App {
     pub(super) fn dialog_page_range_input(&mut self, raw: String) {
         let page_count = self.tab.viewer.page_count();
         if let Some(dialog) = &mut self.dialog
-            && dialog.kind == dialog::Kind::Export
+            && matches!(dialog.kind, dialog::Kind::Export | dialog::Kind::DeletePages)
         {
             dialog.selected_pages = crate::ui::expand::parse_page_range(&raw, page_count);
             dialog.range_input = raw;
-            dialog.scope = dialog::ExportScope::Selected;
+            if dialog.kind == dialog::Kind::Export {
+                dialog.scope = dialog::ExportScope::Selected;
+            }
         }
     }
 
@@ -170,7 +185,7 @@ impl App {
             return;
         }
         if let Some(dialog) = &mut self.dialog
-            && dialog.kind == dialog::Kind::Export
+            && matches!(dialog.kind, dialog::Kind::Export | dialog::Kind::DeletePages)
         {
             match dialog.selected_pages.binary_search(&page) {
                 Ok(idx) => {
@@ -181,14 +196,16 @@ impl App {
                 }
             }
             dialog.range_input = crate::ui::expand::format_page_range(&dialog.selected_pages);
-            dialog.scope = dialog::ExportScope::Selected;
+            if dialog.kind == dialog::Kind::Export {
+                dialog.scope = dialog::ExportScope::Selected;
+            }
         }
     }
 
     pub(super) fn dialog_export_pages_preset(&mut self, preset: dialog::PageSelectionPreset) {
         let page_count = self.tab.viewer.page_count();
         if let Some(dialog) = &mut self.dialog
-            && dialog.kind == dialog::Kind::Export
+            && matches!(dialog.kind, dialog::Kind::Export | dialog::Kind::DeletePages)
         {
             let next: Vec<u32> = match preset {
                 dialog::PageSelectionPreset::All => (0..page_count).collect(),
@@ -204,7 +221,41 @@ impl App {
             };
             dialog.selected_pages = next;
             dialog.range_input = crate::ui::expand::format_page_range(&dialog.selected_pages);
-            dialog.scope = dialog::ExportScope::Selected;
+            if dialog.kind == dialog::Kind::Export {
+                dialog.scope = dialog::ExportScope::Selected;
+            }
+        }
+    }
+
+    pub(super) fn dialog_blank_position(&mut self, pos: dialog::BlankInsertPosition) {
+        if let Some(dialog) = &mut self.dialog
+            && dialog.kind == dialog::Kind::InsertBlankPages
+        {
+            dialog.blank_position = pos;
+        }
+    }
+
+    pub(super) fn dialog_blank_after_page(&mut self, raw: String) {
+        if let Some(dialog) = &mut self.dialog
+            && dialog.kind == dialog::Kind::InsertBlankPages
+        {
+            dialog.blank_after_page = raw.chars().filter(char::is_ascii_digit).take(6).collect();
+        }
+    }
+
+    pub(super) fn dialog_blank_count(&mut self, count: u32) {
+        if let Some(dialog) = &mut self.dialog
+            && dialog.kind == dialog::Kind::InsertBlankPages
+        {
+            dialog.blank_count = count.clamp(1, 99);
+        }
+    }
+
+    pub(super) fn dialog_blank_paper(&mut self, paper: dialog::BlankPaperSize) {
+        if let Some(dialog) = &mut self.dialog
+            && dialog.kind == dialog::Kind::InsertBlankPages
+        {
+            dialog.blank_paper = paper;
         }
     }
 
@@ -304,10 +355,53 @@ impl App {
         if self.document_busy() || self.tab.opening.is_some() {
             return Task::none();
         }
+        let current = self.current_page();
+        let page_count = self.tab.viewer.page_count();
+        let order_count = self.tab.order.as_sources().len() as u32;
         let Some(dialog) = &mut self.dialog else {
             return Task::none();
         };
         if dialog.choosing || self.dialog_motion.to == 0.0 {
+            return Task::none();
+        }
+        if dialog.kind == dialog::Kind::DeletePages {
+            let slots: Vec<u32> = dialog
+                .selected_pages
+                .iter()
+                .copied()
+                .filter(|&p| p < page_count)
+                .collect();
+            if slots.is_empty() || (slots.len() as u32) >= page_count {
+                return Task::none();
+            }
+            self.dialog_close();
+            let mut next = self.tab.edits.current().clone();
+            next.delete_slots(&slots);
+            self.commit_edit(next);
+            return Task::none();
+        }
+        if dialog.kind == dialog::Kind::InsertBlankPages {
+            let slot = match dialog.blank_position {
+                dialog::BlankInsertPosition::BeforeCurrent => current.min(order_count),
+                dialog::BlankInsertPosition::AfterCurrent => (current + 1).min(order_count),
+                dialog::BlankInsertPosition::AfterPage => dialog
+                    .blank_after_page
+                    .trim()
+                    .parse::<u32>()
+                    .unwrap_or(current + 1)
+                    .min(order_count),
+            };
+            let count = dialog.blank_count.clamp(1, 99);
+            let paper = dialog.blank_paper;
+            let ref_slot = current.min(order_count.saturating_sub(1)) as usize;
+            let current_dims = doc
+                .pages
+                .get(ref_slot)
+                .map(|p| (p.width, p.height))
+                .unwrap_or((595.28, 841.89));
+            let (width_pt, height_pt) = paper.dimensions(current_dims);
+            self.dialog_close();
+            self.insert_blank_pages_at(slot, width_pt, height_pt, count);
             return Task::none();
         }
         let operation = dialog.operation();

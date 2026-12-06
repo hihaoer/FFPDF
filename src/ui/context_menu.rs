@@ -56,6 +56,9 @@ pub enum ContextMenu {
         window_at: Point,
         index: usize,
     },
+    ViewerPage {
+        window_at: Point,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +82,8 @@ pub enum Action {
     DeletePages,
     RenameOutline(usize),
     DeleteOutline(usize),
+    FitWidth,
+    FitPage,
     Close,
 }
 
@@ -446,6 +451,30 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                     lang.pick("删除书签", "Delete Bookmark"),
                     "",
                     Some(Action::DeleteOutline(*index)),
+                    palette,
+                ),
+            ]
+            .spacing(2)
+            .width(WIDTH);
+            let card = container(items)
+                .padding(6)
+                .style(move |_| theme::popover(palette))
+                .into();
+            (*window_at, WIDTH + 12.0, 76.0, card)
+        }
+        ContextMenu::ViewerPage { window_at } => {
+            const WIDTH: f32 = 196.0;
+            let items = column![
+                row_action(
+                    lang.pick("适合宽度", "Fit Width"),
+                    "Ctrl+1",
+                    Some(Action::FitWidth),
+                    palette,
+                ),
+                row_action(
+                    lang.pick("适合页面", "Fit Page"),
+                    "Ctrl+2",
+                    Some(Action::FitPage),
                     palette,
                 ),
             ]

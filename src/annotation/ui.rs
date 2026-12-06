@@ -126,8 +126,8 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
         )
     } else if is_bubble {
         lang.pick(
-            "输入气泡内容（[标签]  [[重点]]）",
-            "Type bubble ([tag]  [[bold]])",
+            "输入批注内容（[标签]  [[重点]]）",
+            "Type note ([tag]  [[bold]])",
         )
     } else if area_size.is_some() {
         lang.pick(
@@ -354,7 +354,10 @@ fn tool_rail<'a>(app: &'a App) -> Element<'a, Message> {
     let mut items = column![].spacing(3).align_x(Center);
     let mut previous_group = None;
 
-    for descriptor in TOOL_REGISTRY {
+    for descriptor in TOOL_REGISTRY
+        .iter()
+        .filter(|descriptor| descriptor.id != ToolId::Hand)
+    {
         if previous_group.is_some_and(|group| group != descriptor.group) {
             items = items.push(rail_divider(palette));
         }

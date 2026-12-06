@@ -108,7 +108,10 @@ pub(crate) fn run(shared: Arc<Shared>, emit: Emit) {
             };
             opened.map(|(mut document, baseline)| {
                 let loaded_annotations =
-                    crate::annotation::pdf_sync::extract_and_strip_annotations(&mut document);
+                    crate::annotation::pdf_sync::extract_and_strip_annotations_from_path(
+                        &mut document,
+                        (!crate::formats::is_image(&path)).then_some(path.as_path()),
+                    );
                 (
                     Arc::new(describe(&document, next_document_id(), &path)),
                     document,
@@ -476,6 +479,11 @@ struct Search {
     found: usize,
 }
 
+enum ExtractedPdf<'p> {
+    Document(PdfDocument<'p>),
+    Bytes(Vec<u8>),
+}
+
 enum Active<'p> {
     Raster {
         request: u64,
@@ -510,7 +518,7 @@ enum Active<'p> {
         request: u64,
         dest: PathBuf,
         total: u32,
-        output: PdfDocument<'p>,
+        output: ExtractedPdf<'p>,
     },
     Compact {
         request: u64,

@@ -14,10 +14,38 @@ use crate::i18n::Language;
 pub enum Kind {
     Export,
     Compress,
+    DeletePages,
+    InsertBlankPages,
     Leave,
     Settings,
     About,
     HiddenOptions,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlankInsertPosition {
+    BeforeCurrent,
+    AfterCurrent,
+    AfterPage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlankPaperSize {
+    MatchCurrent,
+    A4Portrait,
+    A4Landscape,
+    LetterPortrait,
+}
+
+impl BlankPaperSize {
+    pub fn dimensions(self, current: (f32, f32)) -> (f32, f32) {
+        match self {
+            Self::MatchCurrent => current,
+            Self::A4Portrait => (595.28, 841.89),
+            Self::A4Landscape => (841.89, 595.28),
+            Self::LetterPortrait => (612.0, 792.0),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -57,6 +85,10 @@ pub struct State {
     pub scope: ExportScope,
     pub selected_pages: Vec<u32>,
     pub range_input: String,
+    pub blank_position: BlankInsertPosition,
+    pub blank_after_page: String,
+    pub blank_count: u32,
+    pub blank_paper: BlankPaperSize,
     pub scale: f32,
     pub image_pdf: bool,
     pub dpi: f32,
@@ -74,6 +106,10 @@ impl State {
             scope: ExportScope::All,
             selected_pages: Vec::new(),
             range_input: String::new(),
+            blank_position: BlankInsertPosition::AfterCurrent,
+            blank_after_page: String::new(),
+            blank_count: 1,
+            blank_paper: BlankPaperSize::MatchCurrent,
             scale: 1.0,
             image_pdf: false,
             dpi: 144.0,
@@ -89,7 +125,12 @@ impl State {
     }
     pub fn operation(&self) -> Operation {
         match self.kind {
-            Kind::Leave | Kind::Settings | Kind::About | Kind::HiddenOptions => Operation::Compact,
+            Kind::Leave
+            | Kind::Settings
+            | Kind::About
+            | Kind::HiddenOptions
+            | Kind::DeletePages
+            | Kind::InsertBlankPages => Operation::Compact,
             Kind::Compress if !self.image_pdf => Operation::Compact,
             Kind::Compress => Operation::Raster(Settings {
                 format: Format::Pdf,
@@ -270,6 +311,8 @@ fn dialog_title(kind: Kind, lang: Language) -> &'static str {
     match kind {
         Kind::Export => lang.pick("导出", "Export"),
         Kind::Compress => lang.pick("压缩 PDF", "Compress PDF"),
+        Kind::DeletePages => lang.pick("删除多页", "Delete Pages"),
+        Kind::InsertBlankPages => lang.pick("插入空白页", "Insert Blank Pages"),
         Kind::Leave => lang.pick("保存更改？", "Save changes?"),
         Kind::Settings => lang.pick("设置", "Settings"),
         Kind::About => lang.pick("关于", "About"),
@@ -289,6 +332,8 @@ pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
         Kind::About => view_about(app, content),
         Kind::HiddenOptions => view_hidden_options(app, content),
         Kind::Leave => view_leave(app, content),
+        Kind::DeletePages => view_delete_pages(app, state, content),
+        Kind::InsertBlankPages => view_insert_blank_pages(app, state, content),
         Kind::Export | Kind::Compress => view_export_or_compress(app, state, content),
     };
     shell(app, size, content.into())
@@ -920,6 +965,287 @@ fn view_hidden_options<'a>(app: &'a App, content: Column<'a, Message>) -> Column
             ]
             .align_y(Center),
         )
+}
+
+fn view_delete_pages<'a>(
+    app: &'a App,
+    state: &'a State,
+    mut content: Column<'a, Message>,
+) -> Column<'a, Message> {
+    let p = app.palette;
+    let lang = app.language;
+    let page_count = app.tab.viewer.page_count();
+    let selected_count = state.selected_pages.len();
+    let can_confirm = selected_count > 0 && (selected_count as u32) < page_count;
+
+    let summary = match lang {
+        Language::Zh => format!("已选 {selected_count} / 共 {page_count} 页"),
+        Language::En => format!("{selected_count} of {page_count} pages selected"),
+    };
+    content = content
+        .push(dimension_label(
+            lang.pick("选择要删除的页面", "Select pages to delete"),
+            summary,
+            p,
+        ))
+        .push(export_page_picker(app, state, true));
+
+    if selected_count as u32 >= page_count && page_count > 0 {
+        content = content.push(
+            text(lang.pick(
+                "PDF 文档至少需要保留 1 页，请取消选择至少一页。",
+                "A PDF must keep at least 1 page. Deselect at least one page.",
+            ))
+            .size(12)
+            .color(p.danger),
+        );
+    } else {
+        content = content.push(note(
+            lang.pick(
+                "删除操作可通过 Ctrl+Z 撤销，保存文档后才会写入原文件。",
+                "Deletions can be undone with Ctrl+Z; original file changes only on Save.",
+            ),
+            p,
+        ));
+    }
+
+    let action_label = match lang {
+        Language::Zh => {
+            if selected_count > 0 {
+                format!("删除所选 {selected_count} 页")
+            } else {
+                "删除页面".to_string()
+            }
+        }
+        Language::En => {
+            if selected_count > 0 {
+                format!("Delete {selected_count} Pages")
+            } else {
+                "Delete Pages".to_string()
+            }
+        }
+    };
+    let confirm_btn = button(text(action_label).size(12).font(super::strong()))
+        .padding([8, 16])
+        .on_press_maybe(can_confirm.then_some(Message::DialogConfirm))
+        .style(move |_, status| {
+            let mut st = theme::primary_button(p, status);
+            if can_confirm {
+                st.background = Some(p.danger.into());
+                st.text_color = Color::WHITE;
+            }
+            st
+        });
+
+    content.push(rule(p)).push(
+        row![
+            space().width(Fill),
+            secondary_button(p, lang.pick("取消", "Cancel"), Message::DialogClose),
+            confirm_btn,
+        ]
+        .spacing(8)
+        .align_y(Center),
+    )
+}
+
+fn view_insert_blank_pages<'a>(
+    app: &'a App,
+    state: &'a State,
+    mut content: Column<'a, Message>,
+) -> Column<'a, Message> {
+    let p = app.palette;
+    let lang = app.language;
+    let page_count = app.tab.viewer.page_count().max(1);
+    let current_page = app.current_page() + 1;
+
+    let pos_hint = match state.blank_position {
+        BlankInsertPosition::BeforeCurrent => match lang {
+            Language::Zh => format!("插入到第 {current_page} 页前"),
+            Language::En => format!("Before page {current_page}"),
+        },
+        BlankInsertPosition::AfterCurrent => match lang {
+            Language::Zh => format!("插入到第 {current_page} 页后"),
+            Language::En => format!("After page {current_page}"),
+        },
+        BlankInsertPosition::AfterPage => {
+            let n = state
+                .blank_after_page
+                .trim()
+                .parse::<u32>()
+                .unwrap_or(current_page)
+                .min(page_count);
+            if n == 0 {
+                lang.pick("插入到文档开头", "At start of document")
+                    .to_string()
+            } else {
+                match lang {
+                    Language::Zh => format!("插入到第 {n} 页后"),
+                    Language::En => format!("After page {n}"),
+                }
+            }
+        }
+    };
+
+    content = content.push(field(
+        dimension_label(lang.pick("插入位置", "Position"), pos_hint, p),
+        segment(
+            vec![
+                choice(
+                    lang.pick("当前页前", "Before current"),
+                    state.blank_position == BlankInsertPosition::BeforeCurrent,
+                    true,
+                    Message::DialogBlankPosition(BlankInsertPosition::BeforeCurrent),
+                    p,
+                ),
+                choice(
+                    lang.pick("当前页后", "After current"),
+                    state.blank_position == BlankInsertPosition::AfterCurrent,
+                    true,
+                    Message::DialogBlankPosition(BlankInsertPosition::AfterCurrent),
+                    p,
+                ),
+                choice(
+                    lang.pick("指定页后", "After page…"),
+                    state.blank_position == BlankInsertPosition::AfterPage,
+                    true,
+                    Message::DialogBlankPosition(BlankInsertPosition::AfterPage),
+                    p,
+                ),
+            ],
+            p,
+        ),
+    ));
+
+    if state.blank_position == BlankInsertPosition::AfterPage {
+        let placeholder = match lang {
+            Language::Zh => format!("输入页码（0 表示文档开头，1-{page_count}）"),
+            Language::En => format!("Page number (0 for start, 1-{page_count})"),
+        };
+        let input = text_input(&placeholder, &state.blank_after_page)
+            .on_input(Message::DialogBlankAfterPage)
+            .size(12)
+            .padding([6, 10])
+            .width(Fill)
+            .style(move |_, status| theme::input(p, status));
+        content = content.push(input);
+    }
+
+    let count = state.blank_count.clamp(1, 99);
+    let dec_btn = button(text("−").size(13).width(Fill).align_x(Center))
+        .width(28)
+        .height(28)
+        .padding(0)
+        .on_press_maybe((count > 1).then_some(Message::DialogBlankCount(count - 1)))
+        .style(move |_, status| theme::ghost_button(p, status, false));
+    let inc_btn = button(text("+").size(13).width(Fill).align_x(Center))
+        .width(28)
+        .height(28)
+        .padding(0)
+        .on_press_maybe((count < 99).then_some(Message::DialogBlankCount(count + 1)))
+        .style(move |_, status| theme::ghost_button(p, status, false));
+    let count_pill = container(
+        text(format!("{count}"))
+            .size(13)
+            .font(super::strong())
+            .color(p.text),
+    )
+    .width(42)
+    .height(28)
+    .align_x(Center)
+    .align_y(Center)
+    .style(move |_| container::Style {
+        background: Some(p.raised.into()),
+        border: iced::Border {
+            color: p.border,
+            width: 1.0,
+            radius: p.radii().control.into(),
+        },
+        ..Default::default()
+    });
+    let mut count_row = row![dec_btn, count_pill, inc_btn, space().width(Fill)]
+        .spacing(6)
+        .align_y(Center);
+    for preset in [1u32, 2, 5, 10] {
+        let active = count == preset;
+        let label = match lang {
+            Language::Zh => format!("{preset} 页"),
+            Language::En => format!("{preset}p"),
+        };
+        let btn = button(
+            text(label)
+                .size(11.5)
+                .color(if active { p.on_accent } else { p.text }),
+        )
+        .padding([4, 10])
+        .on_press(Message::DialogBlankCount(preset))
+        .style(move |_, status| theme::ghost_button(p, status, active));
+        count_row = count_row.push(btn);
+    }
+    content = content.push(field(note(lang.pick("插入页数", "Page count"), p), count_row));
+
+    content = content.push(field(
+        note(lang.pick("纸张尺寸", "Page size"), p),
+        segment(
+            vec![
+                choice(
+                    lang.pick("同当前页", "Current"),
+                    state.blank_paper == BlankPaperSize::MatchCurrent,
+                    true,
+                    Message::DialogBlankPaper(BlankPaperSize::MatchCurrent),
+                    p,
+                ),
+                choice(
+                    lang.pick("A4 竖向", "A4"),
+                    state.blank_paper == BlankPaperSize::A4Portrait,
+                    true,
+                    Message::DialogBlankPaper(BlankPaperSize::A4Portrait),
+                    p,
+                ),
+                choice(
+                    lang.pick("A4 横向", "A4 Land."),
+                    state.blank_paper == BlankPaperSize::A4Landscape,
+                    true,
+                    Message::DialogBlankPaper(BlankPaperSize::A4Landscape),
+                    p,
+                ),
+                choice(
+                    "Letter",
+                    state.blank_paper == BlankPaperSize::LetterPortrait,
+                    true,
+                    Message::DialogBlankPaper(BlankPaperSize::LetterPortrait),
+                    p,
+                ),
+            ],
+            p,
+        ),
+    ));
+
+    let confirm_label = match lang {
+        Language::Zh => format!("插入 {count} 页空白页"),
+        Language::En => {
+            if count == 1 {
+                "Insert 1 Blank Page".to_string()
+            } else {
+                format!("Insert {count} Blank Pages")
+            }
+        }
+    };
+    let confirm_btn = super::tactile::press_bounce(
+        button(text(confirm_label).size(12).font(super::strong()))
+            .padding([8, 16])
+            .on_press(Message::DialogConfirm)
+            .style(move |_, status| theme::primary_button(p, status)),
+    );
+
+    content.push(rule(p)).push(
+        row![
+            space().width(Fill),
+            secondary_button(p, lang.pick("取消", "Cancel"), Message::DialogClose),
+            confirm_btn,
+        ]
+        .spacing(8)
+        .align_y(Center),
+    )
 }
 
 fn view_leave<'a>(app: &'a App, content: Column<'a, Message>) -> Column<'a, Message> {

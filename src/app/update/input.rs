@@ -415,7 +415,7 @@ impl App {
                         id,
                     });
                 } else {
-                    self.context_menu = None;
+                    self.context_menu = Some(ui::context_menu::ContextMenu::ViewerPage { window_at });
                 }
             }
             Interaction::Hovered { at } => {
@@ -549,14 +549,19 @@ impl App {
                     },
                 );
                 self.apply_outline_update(outline);
-                self.sidebar.ensure_outline_visible(inserted_at);
+                self.motion.set_sidebar(true);
+                let scroll_task = self
+                    .document()
+                    .cloned()
+                    .map(|doc| self.sidebar.reveal_outline_index(&doc, inserted_at))
+                    .unwrap_or_else(Task::none);
                 self.tab.viewer.clear_selection();
                 self.notify(
                     self.language
                         .pick("已添加到书签大纲", "Added to bookmarks outline"),
                     Tone::Info,
                 );
-                Task::none()
+                scroll_task
             }
             (ContextMenu::TextSelection { selected_text, .. }, Action::SearchWeb) => {
                 open_web_search(&selected_text, self.language);
@@ -628,6 +633,14 @@ impl App {
             }
             (ContextMenu::OutlineItem { .. }, Action::DeleteOutline(index)) => {
                 self.handle_remove_outline_item(index);
+                Task::none()
+            }
+            (ContextMenu::ViewerPage { .. }, Action::FitWidth) => {
+                self.animate_viewer_transition(|viewer| viewer.set_fit(ui::viewer::Fit::Width));
+                Task::none()
+            }
+            (ContextMenu::ViewerPage { .. }, Action::FitPage) => {
+                self.animate_viewer_transition(|viewer| viewer.set_fit(ui::viewer::Fit::Page));
                 Task::none()
             }
             _ => Task::none(),
@@ -838,11 +851,22 @@ impl App {
         }
     }
 
-    pub(super) fn handle_add_current_page_outline(&mut self) {
-        let Some(doc) = self.document() else {
-            return;
+    pub(super) fn handle_add_current_page_outline(&mut self) -> Task<Message> {
+        let Some(doc) = self.document().cloned() else {
+            return Task::none();
         };
         let page = self.current_page();
+        let top = self
+            .tab
+            .viewer
+            .page_geometry(page)
+            .map(|(rect, page_size)| {
+                if rect.height <= 1.0 {
+                    0.0
+                } else {
+                    ((-rect.y) / rect.height * page_size.height).clamp(0.0, page_size.height)
+                }
+            });
         let mut outline = doc.outline.clone();
         let title = match self.language {
             Language::Zh => format!("第 {} 页", page + 1),
@@ -854,16 +878,22 @@ impl App {
                 title,
                 depth: 0,
                 page: Some(page),
-                top: None,
+                top,
             },
         );
         self.apply_outline_update(outline);
-        self.sidebar.ensure_outline_visible(inserted_at);
+        self.motion.set_sidebar(true);
+        let scroll_task = self
+            .document()
+            .cloned()
+            .map(|updated| self.sidebar.reveal_outline_index(&updated, inserted_at))
+            .unwrap_or_else(Task::none);
         self.notify(
             self.language
                 .pick("已添加当前页书签", "Added current page bookmark"),
             Tone::Info,
         );
+        scroll_task
     }
 
     pub(super) fn handle_remove_outline_item(&mut self, index: usize) {
@@ -943,8 +973,9 @@ impl App {
             return;
         };
         let mut outline = doc.outline.clone();
-        if reorder_outline_within_page(&mut outline, from, to) {
+        if reorder_outline_item(&mut outline, from, to) {
             self.apply_outline_update(outline);
+            self.sidebar.ensure_outline_visible(to);
         }
     }
 
@@ -1242,9 +1273,9 @@ impl App {
     }
 }
 
-/// Inserts a newly added bookmark directly beneath the existing outline entry
-/// corresponding to its page (inheriting that entry's depth) rather than blindly
-/// appending to the end of the entire outline.
+/// Inserts a newly added bookmark into the outline by page and vertical position
+/// (`top` in PDF points from page top) so multiple bookmarks on the same page
+/// automatically land in their exact reading order rather than always at the end.
 pub(crate) fn insert_outline_item_by_page(
     outline: &mut Vec<engine::OutlineItem>,
     mut item: engine::OutlineItem,
@@ -1253,11 +1284,39 @@ pub(crate) fn insert_outline_item_by_page(
         outline.push(item);
         return outline.len() - 1;
     };
+
+    // First, check if there are already bookmarks on `target_page`.
+    let same_page_indices: Vec<usize> = outline
+        .iter()
+        .enumerate()
+        .filter(|(_, existing)| existing.page == Some(target_page))
+        .map(|(idx, _)| idx)
+        .collect();
+
+    if !same_page_indices.is_empty() {
+        let new_top = item.top.unwrap_or(0.0);
+        // Find the first existing bookmark on the same page located strictly below `new_top`.
+        if let Some(&below_idx) = same_page_indices
+            .iter()
+            .find(|&&idx| outline[idx].top.unwrap_or(0.0) > new_top + 1.0)
+        {
+            item.depth = outline[below_idx].depth;
+            outline.insert(below_idx, item);
+            return below_idx;
+        }
+        let last_same = *same_page_indices.last().unwrap();
+        item.depth = outline[last_same].depth;
+        let insert_at = last_same + 1;
+        outline.insert(insert_at, item);
+        return insert_at;
+    }
+
+    // Otherwise, place right after the last bookmark belonging to an earlier page.
     let anchor = outline
         .iter()
         .enumerate()
         .rev()
-        .find(|(_, existing)| existing.page.is_some_and(|p| p <= target_page));
+        .find(|(_, existing)| existing.page.is_some_and(|p| p < target_page));
     match anchor {
         Some((idx, existing)) => {
             item.depth = existing.depth;
@@ -1273,10 +1332,9 @@ pub(crate) fn insert_outline_item_by_page(
     }
 }
 
-/// Reorders outline entries strictly within the same page group so user-inserted
-/// bookmarks on a page can be dragged into their desired order without crossing
-/// into unrelated pages.
-pub(crate) fn reorder_outline_within_page(
+/// Reorders any outline entry freely across the entire bookmark list, normalizing
+/// depth to stay structurally valid at the destination position.
+pub(crate) fn reorder_outline_item(
     outline: &mut Vec<engine::OutlineItem>,
     from: usize,
     to: usize,
@@ -1284,14 +1342,11 @@ pub(crate) fn reorder_outline_within_page(
     if from == to || from >= outline.len() || to >= outline.len() {
         return false;
     }
-    let Some(page) = outline[from].page else {
-        return false;
-    };
-    if outline[to].page != Some(page) {
-        return false;
-    }
-    let item = outline.remove(from);
-    outline.insert(to, item);
+    let target_depth = outline[to].depth;
+    let mut item = outline.remove(from);
+    let dest = to.min(outline.len());
+    item.depth = target_depth;
+    outline.insert(dest, item);
     true
 }
 

@@ -109,7 +109,7 @@ fn read_tools_width_at(
     width += TOOL_GAP + DIVIDER_WIDTH;
 
     if level != CenterLevel::NoEdit {
-        width += 5.0 * (TOOL_GAP + TOOL_SIZE);
+        width += 4.0 * (TOOL_GAP + TOOL_SIZE);
         width += TOOL_GAP + DIVIDER_WIDTH;
     }
 

@@ -369,14 +369,6 @@ pub(super) fn read_tools_at(
                 (editable && has_target).then_some(Message::ExpandToggle),
                 app.tab.expand.is_some(),
             ))
-            .push(tool(
-                app,
-                ToolbarControl::Delete,
-                Icon::Delete,
-                lang.pick("删除页面  Delete", "Delete pages  Delete"),
-                (editable && app.can_delete()).then_some(Message::DeletePages),
-                false,
-            ))
             .push(divider(palette));
     }
 

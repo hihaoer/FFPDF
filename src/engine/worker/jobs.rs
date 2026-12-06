@@ -11,6 +11,7 @@ use crate::engine::{
 
 use super::document::{
     atomic_save, atomic_write, publish_save, remap_outline, same_file, stage_save,
+    stage_save_bytes,
 };
 use super::extract::{extract, rules};
 use super::{Active, SEARCH_STRIDE, Session};
@@ -138,11 +139,7 @@ impl<'p> Session<'_, 'p> {
                     .as_ref()
                     .is_some_and(|s| s.has_visible_annotations())
                 {
-                    self.document_with_annotations(annotations.as_ref())
-                        .and_then(|stamped| {
-                            let doc = stamped.as_ref().unwrap_or(&self.document);
-                            doc.save_to_bytes().map_err(|e| e.to_string())
-                        })
+                    self.serialize_with_annotations_and_outlines(annotations.as_ref(), false)
                         .map(print::Source::Bytes)
                 } else if self.modified || annotations.is_some() {
                     self.document
@@ -212,7 +209,7 @@ impl<'p> Session<'_, 'p> {
                 let valid = !pages.is_empty()
                     && pages.iter().all(|page| *page < page_count)
                     && pages.iter().copied().collect::<HashSet<_>>().len() == pages.len();
-                let mut output = if valid {
+                let output = if valid {
                     self.pdfium
                         .create_new_pdf()
                         .map_err(|error| match crate::i18n::current() {
@@ -229,29 +226,21 @@ impl<'p> Session<'_, 'p> {
                     .into())
                 };
 
-                if let Ok(document) = &mut output {
+                let payload: Result<super::ExtractedPdf<'p>, String> = output.and_then(|mut document| {
                     let range = pages
                         .iter()
                         .map(|page| (page + 1).to_string())
                         .collect::<Vec<_>>()
                         .join(",");
-                    if let Err(error) =
-                        document
-                            .pages_mut()
-                            .copy_pages_from_document(&self.document, &range, 0)
-                    {
-                        (self.emit)(Event::JobFailed {
-                            request,
-                            kind: JobKind::Extract,
-                            error: match crate::i18n::current() {
-                                crate::i18n::Language::Zh => format!("无法复制所选页面：{error}"),
-                                crate::i18n::Language::En => {
-                                    format!("Could not copy selected pages: {error}")
-                                }
-                            },
-                        });
-                        return;
-                    }
+                    document
+                        .pages_mut()
+                        .copy_pages_from_document(&self.document, &range, 0)
+                        .map_err(|error| match crate::i18n::current() {
+                            crate::i18n::Language::Zh => format!("无法复制所选页面：{error}"),
+                            crate::i18n::Language::En => {
+                                format!("Could not copy selected pages: {error}")
+                            }
+                        })?;
                     if let Some(snapshot) = annotations.filter(|s| s.has_any_payload()) {
                         let mut extracted_pages = std::collections::HashMap::new();
                         let mut extracted_splits = std::collections::HashMap::new();
@@ -272,26 +261,25 @@ impl<'p> Session<'_, 'p> {
                                     pages: extracted_pages,
                                     page_margin_splits: extracted_splits,
                                 };
-                            if let Err(error) =
-                                crate::annotation::pdf_sync::apply_annotations_to_document(
-                                    self.pdfium,
-                                    document,
-                                    &extracted_snapshot,
-                                    crate::annotation::rasterize::STAMP_DPI,
-                                )
-                            {
-                                (self.emit)(Event::JobFailed {
-                                    request,
-                                    kind: JobKind::Extract,
-                                    error,
-                                });
-                                return;
-                            }
+                            let bases = crate::annotation::pdf_sync::probe_document_bases(
+                                &document,
+                                &extracted_snapshot,
+                            );
+                            let raw_bytes =
+                                document.save_to_bytes().map_err(|e| e.to_string())?;
+                            let bytes = crate::annotation::pdf_sync::write_annotations_and_outlines_to_pdf_bytes(
+                                &raw_bytes,
+                                &bases,
+                                Some(&extracted_snapshot),
+                                None,
+                            )?;
+                            return Ok(super::ExtractedPdf::Bytes(bytes));
                         }
                     }
-                }
+                    Ok(super::ExtractedPdf::Document(document))
+                });
 
-                match output {
+                match payload {
                     Ok(output) => {
                         let total = pages.len() as u32;
                         (self.emit)(Event::Progress {
@@ -650,10 +638,17 @@ impl<'p> Session<'_, 'p> {
                 let before = fs::metadata(&self.info.path)
                     .map(|meta| meta.len())
                     .unwrap_or(0);
-                let stamped = self.document_with_annotations(annotations.as_ref())?;
-                let doc_to_save = stamped.as_ref().unwrap_or(&self.document);
-                let temp = stage_save(doc_to_save, &dest)?;
-                drop(stamped);
+                let temp = if annotations.as_ref().is_some_and(|s| s.has_any_payload())
+                    || self.outline_dirty
+                {
+                    let bytes = self.serialize_with_annotations_and_outlines(
+                        annotations.as_ref(),
+                        self.outline_dirty,
+                    )?;
+                    stage_save_bytes(&bytes, &dest)?
+                } else {
+                    stage_save(&self.document, &dest)?
+                };
                 let after = fs::metadata(&temp).map(|meta| meta.len()).unwrap_or(0);
                 let same_path = same_file(&dest, &self.info.path);
                 let replaced = !same_path || after < before;
@@ -693,17 +688,28 @@ impl<'p> Session<'_, 'p> {
                 dest,
                 total,
                 output,
-            } => match atomic_save(&output, &dest) {
-                Ok(()) => {
-                    (self.emit)(Event::Extracted {
-                        request,
-                        path: dest,
-                        pages: total,
-                    });
-                    Ok(None)
+            } => {
+                let save_result = match output {
+                    super::ExtractedPdf::Document(doc) => atomic_save(&doc, &dest),
+                    super::ExtractedPdf::Bytes(bytes) => {
+                        atomic_write(&dest, &bytes).map_err(|error| match crate::i18n::current() {
+                            crate::i18n::Language::Zh => format!("无法写入 PDF：{error}"),
+                            crate::i18n::Language::En => format!("Could not write PDF: {error}"),
+                        })
+                    }
+                };
+                match save_result {
+                    Ok(()) => {
+                        (self.emit)(Event::Extracted {
+                            request,
+                            path: dest,
+                            pages: total,
+                        });
+                        Ok(None)
+                    }
+                    Err(error) => Err(error),
                 }
-                Err(error) => Err(error),
-            },
+            }
         };
 
         match outcome {

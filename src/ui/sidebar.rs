@@ -253,6 +253,34 @@ impl State {
         }
     }
 
+    /// Opens the Outline tab, highlights `index`, and scrolls it into view.
+    pub fn reveal_outline_index(&mut self, doc: &DocInfo, index: usize) -> Task<Message> {
+        self.open = true;
+        self.tab = Tab::Outline;
+        self.wheel = None;
+        self.ensure_outline_visible(index);
+        self.rebuild(doc);
+        self.active = Some(index);
+        self.followed_page = doc.outline.get(index).and_then(|item| item.page);
+
+        let visible_pos = self
+            .rows
+            .iter()
+            .position(|&row_idx| row_idx == index)
+            .unwrap_or(0);
+        let maximum = (self.rows.len() as f32 * OUTLINE_ROW + 8.0 - self.height).max(0.0);
+        let row_top = visible_pos as f32 * OUTLINE_ROW;
+        let target = (row_top - (self.height - OUTLINE_ROW) * 0.5).clamp(0.0, maximum);
+        self.offset = target;
+        iced::widget::operation::scroll_to(
+            Tab::Outline.scroll_id(),
+            scrollable::AbsoluteOffset {
+                x: Some(0.0),
+                y: Some(target),
+            },
+        )
+    }
+
     pub fn clear_page_selection(&mut self) {
         self.selected_sources.clear();
     }
@@ -771,18 +799,22 @@ fn footer_bar(app: &App) -> Element<'_, Message> {
     let doc = app.tab.viewer.document();
     let editable = doc.is_some() && app.tab.opening.is_none() && !app.document_busy();
     let can_delete = editable && app.can_delete();
+    let page_count = app.tab.viewer.page_count();
+    let current_page = app.current_page();
+    let can_prev = doc.is_some() && current_page > 0;
+    let can_next = doc.is_some() && current_page + 1 < page_count;
 
     let footer_icon_button =
-        |icon: Icon, size: f32, tip: &'static str, msg: Option<Message>| -> Element<'_, Message> {
+        |icon: Icon, size: f32, btn_size: f32, tip: &'static str, msg: Option<Message>| -> Element<'_, Message> {
             let color = if msg.is_some() {
                 palette.muted
             } else {
                 palette.faint
             };
             let btn = crate::ui::tactile::press_bounce(
-                button(container(icon.view(size, color)).center(28.0))
-                    .width(28.0)
-                    .height(28.0)
+                button(container(icon.view(size, color)).center(btn_size))
+                    .width(btn_size)
+                    .height(btn_size)
                     .padding(0)
                     .on_press_maybe(msg)
                     .style(move |_, status| theme::ghost_button(palette, status, false)),
@@ -792,49 +824,69 @@ fn footer_bar(app: &App) -> Element<'_, Message> {
 
     let insert_btn = footer_icon_button(
         Icon::CirclePlus,
-        16.0,
-        lang.pick("在当前页后插入空白页", "Insert blank page after current"),
-        editable.then_some(Message::InsertBlankPage),
+        15.0,
+        26.0,
+        lang.pick("插入空白页…", "Insert blank pages…"),
+        editable.then_some(Message::ShowInsertBlankDialog),
+    );
+
+    let prev_btn = footer_icon_button(
+        Icon::ChevronLeft,
+        14.0,
+        24.0,
+        lang.pick("上一页", "Previous page"),
+        can_prev.then(|| Message::GoTo(current_page.saturating_sub(1))),
+    );
+
+    let next_btn = footer_icon_button(
+        Icon::ChevronRight,
+        14.0,
+        24.0,
+        lang.pick("下一页", "Next page"),
+        can_next.then(|| Message::GoTo(current_page + 1)),
     );
 
     let delete_btn = footer_icon_button(
         Icon::Delete,
-        15.0,
-        lang.pick("删除当前页", "Delete current page"),
-        can_delete.then_some(Message::DeletePages),
+        14.5,
+        26.0,
+        lang.pick("删除多页…", "Delete pages…"),
+        can_delete.then_some(Message::ShowDeletePagesDialog),
     );
 
     let total_label = if doc.is_some() {
-        format!("/ {}", app.tab.viewer.page_count().max(1))
+        format!("/ {}", page_count.max(1))
     } else {
         "/ —".to_string()
     };
 
     let page_jump = row![
+        prev_btn,
         text_input("", &app.tab.page_input)
             .on_input_maybe(doc.is_some().then_some(Message::PageInput))
             .on_submit(Message::PageSubmit)
             .size(theme::TEXT_SMALL)
-            .padding([3, 4])
-            .width(36)
+            .padding([3, 3])
+            .width(34)
             .align_x(Center)
             .style(move |_, status| theme::input(palette, status)),
         text(total_label).size(11).color(palette.muted),
+        next_btn,
     ]
-    .spacing(5)
+    .spacing(3)
     .align_y(Center);
 
     let controls = row![insert_btn, page_jump, delete_btn]
-        .spacing(8)
+        .spacing(4)
         .align_y(Center);
 
     let pill = container(controls)
         .height(36.0)
         .padding(Padding {
             top: 0.0,
-            right: 8.0,
+            right: 6.0,
             bottom: 0.0,
-            left: 8.0,
+            left: 6.0,
         })
         .align_x(Center)
         .align_y(Center)
@@ -849,9 +901,9 @@ fn footer_bar(app: &App) -> Element<'_, Message> {
         .height(FOOTER)
         .padding(Padding {
             top: 6.0,
-            right: 12.0,
+            right: 8.0,
             bottom: 12.0,
-            left: 12.0,
+            left: 8.0,
         })
         .align_x(Center)
         .align_y(Center)
@@ -1300,7 +1352,7 @@ fn outline_row<'a>(
         }
     });
 
-    let inner = button(
+    let inner = container(
         row![space().width(indent), disclosure, label]
             .push(number)
             .spacing(6)
@@ -1309,21 +1361,17 @@ fn outline_row<'a>(
     .padding([0, 6])
     .width(Fill)
     .height(OUTLINE_ROW)
-    .style(move |_, status| {
-        let mut st = theme::row_button(palette, status, active || dragging_here);
-        if dragging_here {
-            st.border.color = palette.accent;
-            st.border.width = 1.0;
-        }
-        st
-    });
+    .align_y(Center);
 
     let interactive_row = Element::new(OutlineRowInteractive {
         content: inner.into(),
         index,
         is_dragging_any: state.outline_drag.is_some(),
+        active,
+        dragging_here,
         drop_line,
-        accent: palette.accent,
+        scroll_offset: state.offset,
+        palette,
     });
 
     row![interactive_row, remove_btn]
@@ -1342,14 +1390,18 @@ enum DropIndicator {
 struct OutlineRowDragState {
     press_origin: Option<Point>,
     started_drag: bool,
+    hovered: bool,
 }
 
 struct OutlineRowInteractive<'a> {
     content: Element<'a, Message>,
     index: usize,
     is_dragging_any: bool,
+    active: bool,
+    dragging_here: bool,
     drop_line: Option<DropIndicator>,
-    accent: Color,
+    scroll_offset: f32,
+    palette: Palette,
 }
 
 impl Widget<Message, iced::Theme, iced::Renderer> for OutlineRowInteractive<'_> {
@@ -1411,49 +1463,64 @@ impl Widget<Message, iced::Theme, iced::Renderer> for OutlineRowInteractive<'_> 
         }
         let state = tree.state.downcast_mut::<OutlineRowDragState>();
         let bounds = layout.bounds();
+        // Always use `cursor.position()` inside scrollable containers so coordinates
+        // remain in the exact same scroll-translated space as `layout.bounds()`.
+        let cursor_pos = cursor.position();
 
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                if let Some(pos) = cursor.position()
+                if let Some(pos) = cursor_pos
                     && bounds.contains(pos)
                 {
                     state.press_origin = Some(pos);
                     state.started_drag = false;
                     shell.capture_event();
+                    shell.request_redraw();
                 }
             }
-            Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                if let Some(origin) = state.press_origin
-                    && !state.started_drag
-                    && origin.distance(*position) > 4.0
-                {
-                    state.started_drag = true;
-                    shell.publish(Message::OutlineDragStart(self.index));
-                }
-                if self.is_dragging_any && bounds.contains(*position) {
-                    shell.publish(Message::OutlineDragHover(self.index));
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if let Some(pos) = cursor_pos {
+                    if let Some(origin) = state.press_origin
+                        && !state.started_drag
+                        && origin.distance(pos) > 4.0
+                    {
+                        state.started_drag = true;
+                        shell.publish(Message::OutlineDragStart(self.index));
+                    }
+                    if self.is_dragging_any && bounds.contains(pos) {
+                        shell.publish(Message::OutlineDragHover(self.index));
+                    }
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 if let Some(_origin) = state.press_origin.take() {
                     let was_drag = std::mem::take(&mut state.started_drag);
-                    if !was_drag && cursor.is_over(bounds) {
+                    if was_drag {
+                        shell.publish(Message::OutlineDragRelease);
+                    } else if cursor.is_over(bounds) {
                         shell.publish(Message::OutlineRowPressed(self.index));
                     }
+                    shell.request_redraw();
                 }
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
-                if let Some(pos) = cursor.position()
+                if let Some(pos) = cursor_pos
                     && bounds.contains(pos)
                 {
                     shell.publish(Message::OutlineRowRightClicked {
                         index: self.index,
-                        window_at: pos,
+                        window_at: Point::new(pos.x, pos.y - self.scroll_offset),
                     });
                     shell.capture_event();
                 }
             }
             _ => {}
+        }
+
+        let hovered = cursor.is_over(bounds);
+        if hovered != state.hovered {
+            state.hovered = hovered;
+            shell.request_redraw();
         }
     }
 
@@ -1462,33 +1529,73 @@ impl Widget<Message, iced::Theme, iced::Renderer> for OutlineRowInteractive<'_> 
         tree: &Tree,
         renderer: &mut iced::Renderer,
         theme: &iced::Theme,
-        style: &renderer::Style,
+        _style: &renderer::Style,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        let state = tree.state.downcast_ref::<OutlineRowDragState>();
+        let bounds = layout.bounds();
+        let status = if state.press_origin.is_some() || self.dragging_here {
+            button::Status::Pressed
+        } else if cursor.is_over(bounds) {
+            button::Status::Hovered
+        } else {
+            button::Status::Active
+        };
+        let mut row_style =
+            theme::row_button(self.palette, status, self.active || self.dragging_here);
+        if self.dragging_here {
+            row_style.border.color = self.palette.accent;
+            row_style.border.width = 1.0;
+        }
+        if let Some(bg) = row_style.background {
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds,
+                    border: row_style.border,
+                    shadow: row_style.shadow,
+                    ..renderer::Quad::default()
+                },
+                bg,
+            );
+        } else if row_style.border.width > 0.0 {
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds,
+                    border: row_style.border,
+                    ..renderer::Quad::default()
+                },
+                Color::TRANSPARENT,
+            );
+        }
+        let child_style = renderer::Style {
+            text_color: row_style.text_color,
+        };
         self.content.as_widget().draw(
             &tree.children[0],
             renderer,
             theme,
-            style,
+            &child_style,
             layout,
             cursor,
             viewport,
         );
         if let Some(indicator) = self.drop_line {
-            let bounds = layout.bounds();
             let y = match indicator {
                 DropIndicator::Top => bounds.y,
                 DropIndicator::Bottom => bounds.y + bounds.height - 2.0,
             };
             renderer.fill_quad(
                 renderer::Quad {
-                    bounds: Rectangle::new(Point::new(bounds.x + 4.0, y), Size::new((bounds.width - 8.0).max(4.0), 2.0)),
+                    bounds: Rectangle::new(
+                        Point::new(bounds.x + 4.0, y),
+                        Size::new((bounds.width - 8.0).max(4.0), 2.0),
+                    ),
                     border: border::rounded(1.0),
                     ..renderer::Quad::default()
                 },
-                self.accent,
+                self.palette.accent,
             );
         }
     }

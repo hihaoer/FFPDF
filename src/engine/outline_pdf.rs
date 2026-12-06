@@ -143,14 +143,12 @@ fn populate_siblings(
     }
 }
 
-/// Replaces the PDF `/Outlines` tree in `pdf_bytes` with `outline` and returns
-/// the updated PDF byte stream.
-pub fn write_outlines_to_pdf_bytes(
-    pdf_bytes: &[u8],
+/// Replaces the PDF `/Outlines` tree directly on an already-loaded `lopdf::Document`.
+pub fn apply_outlines_to_lopdf(
+    doc: &mut Document,
     outline: &[OutlineItem],
     page_heights: &[f32],
-) -> Result<Vec<u8>, String> {
-    let mut doc = Document::load_mem(pdf_bytes).map_err(|e| format!("lopdf load failed: {e}"))?;
+) -> Result<(), String> {
     let page_ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
 
     if outline.is_empty() {
@@ -162,10 +160,10 @@ pub fn write_outlines_to_pdf_bytes(
         let forest = build_forest(outline);
         let root_id = doc.new_object_id();
         let mut ids = vec![(0, 0); outline.len()];
-        assign_ids(&mut doc, &forest, &mut ids);
+        assign_ids(doc, &forest, &mut ids);
 
         populate_siblings(
-            &mut doc,
+            doc,
             root_id,
             &forest,
             &ids,
@@ -192,6 +190,19 @@ pub fn write_outlines_to_pdf_bytes(
             .map_err(|e| format!("lopdf catalog missing: {e}"))?;
         catalog.set("Outlines", Object::Reference(root_id));
     }
+    Ok(())
+}
+
+/// Replaces the PDF `/Outlines` tree in `pdf_bytes` with `outline` and returns
+/// the updated PDF byte stream.
+#[cfg(test)]
+pub fn write_outlines_to_pdf_bytes(
+    pdf_bytes: &[u8],
+    outline: &[OutlineItem],
+    page_heights: &[f32],
+) -> Result<Vec<u8>, String> {
+    let mut doc = Document::load_mem(pdf_bytes).map_err(|e| format!("lopdf load failed: {e}"))?;
+    apply_outlines_to_lopdf(&mut doc, outline, page_heights)?;
 
     let mut out = Vec::with_capacity(pdf_bytes.len() + 1024);
     doc.save_to(&mut out)

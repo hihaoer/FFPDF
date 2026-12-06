@@ -194,7 +194,6 @@ pub enum ToolbarControl {
     RotateRight,
     Crop,
     PageExpand,
-    Delete,
     Hand,
     Annotate,
     Search,
@@ -358,8 +357,15 @@ pub enum Message {
     ExpandReset,
     ExpandApply,
     ExpandCancel,
+    #[cfg_attr(not(test), allow(dead_code))]
     InsertBlankPage,
+    ShowInsertBlankDialog,
+    ShowDeletePagesDialog,
     DeletePages,
+    DialogBlankPosition(dialog::BlankInsertPosition),
+    DialogBlankAfterPage(String),
+    DialogBlankCount(u32),
+    DialogBlankPaper(dialog::BlankPaperSize),
     Extract,
     ExtractTo {
         doc: u64,

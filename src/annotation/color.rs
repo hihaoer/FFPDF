@@ -215,7 +215,19 @@ pub fn swatch_picker<'a>(
     .on_press(Message::Annotation(AnnotationMessage::ToggleCustomColor(
         target,
     )))
-    .style(move |_, status| theme::ghost_button(palette, status, is_open));
+    .style(move |_, status| {
+        let mut style = theme::ghost_button(palette, status, false);
+        if is_open {
+            style.background = Some(palette.hover.into());
+            style.border = Border {
+                color: palette.border,
+                width: 1.0,
+                radius: palette.radii().control.into(),
+            };
+        }
+        style.text_color = palette.text;
+        style
+    });
 
     rows = rows.push(more_btn);
 

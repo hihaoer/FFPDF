@@ -8,7 +8,7 @@
 //! never started.
 
 pub mod markdown;
-mod outline_pdf;
+pub(crate) mod outline_pdf;
 pub mod print;
 pub mod raster;
 pub mod table;
@@ -404,7 +404,11 @@ pub(crate) struct EditRequest {
 #[derive(Debug, Clone)]
 pub(crate) enum ImportSource {
     File(PathBuf),
-    Blank { width_pt: f32, height_pt: f32 },
+    Blank {
+        width_pt: f32,
+        height_pt: f32,
+        count: u32,
+    },
     ClonePage { source: u32, rotation: u8 },
 }
 
@@ -601,18 +605,20 @@ impl Engine {
         id
     }
 
-    pub fn insert_blank_page(
+    pub fn insert_blank_pages(
         &self,
         edit: EditRequest,
         slot: u32,
         width_pt: f32,
         height_pt: f32,
+        count: u32,
     ) -> u64 {
         self.import_pages(ImportRequest {
             edit,
             source: ImportSource::Blank {
                 width_pt,
                 height_pt,
+                count: count.clamp(1, 200),
             },
             slot,
         })

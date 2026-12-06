@@ -198,6 +198,27 @@ impl App {
         let Some(doc) = self.document().cloned() else {
             return;
         };
+        let page_count = self.tab.order.as_sources().len() as u32;
+        let slot = slot.min(page_count);
+        let ref_slot = if slot > 0 { (slot - 1) as usize } else { 0 };
+        let (width_pt, height_pt) = doc
+            .pages
+            .get(ref_slot)
+            .map(|p| (p.width, p.height))
+            .unwrap_or((595.28, 841.89));
+        self.insert_blank_pages_at(slot, width_pt, height_pt, 1);
+    }
+
+    pub(in crate::app) fn insert_blank_pages_at(
+        &mut self,
+        slot: u32,
+        width_pt: f32,
+        height_pt: f32,
+        count: u32,
+    ) {
+        let Some(doc) = self.document().cloned() else {
+            return;
+        };
         if self.tab.opening.is_some() || self.document_busy() {
             return;
         }
@@ -206,13 +227,7 @@ impl App {
         }
         let page_count = self.tab.order.as_sources().len() as u32;
         let slot = slot.min(page_count);
-        let ref_slot = if slot > 0 { (slot - 1) as usize } else { 0 };
-        let (width_pt, height_pt) = doc
-            .pages
-            .get(ref_slot)
-            .map(|p| (p.width, p.height))
-            .unwrap_or((595.0, 842.0));
-        let request = self.tab.engine.insert_blank_page(
+        let request = self.tab.engine.insert_blank_pages(
             engine::EditRequest {
                 doc: doc.id,
                 sources: self.tab.edits.current().order.as_sources().to_vec(),
@@ -222,6 +237,7 @@ impl App {
             slot,
             width_pt,
             height_pt,
+            count.clamp(1, 99),
         );
         self.jobs.pending_edit = Some(PendingEdit {
             request,

@@ -1568,7 +1568,8 @@ impl Annotation {
                 height: *height,
                 png: png.clone(),
             },
-            // Interactive translation moves ONLY the comment card; source `quads` stay anchored!
+            // Interactive translation moves the comment card AND its manual
+            // leader control points together while source `quads` stay anchored.
             Shape::MarginNote {
                 quads,
                 box_a,
@@ -1582,7 +1583,7 @@ impl Annotation {
                 box_a: map(*box_a),
                 box_b: map(*box_b),
                 content: content.clone(),
-                control_points: control_points.clone(),
+                control_points: control_points.iter().map(|p| map(*p)).collect(),
                 highlight_side: *highlight_side,
                 box_side: *box_side,
             },

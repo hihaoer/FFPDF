@@ -400,10 +400,7 @@ impl App {
                 self.handle_go_to_outline(index);
                 Task::none()
             }
-            Message::AddCurrentPageOutline => {
-                self.handle_add_current_page_outline();
-                Task::none()
-            }
+            Message::AddCurrentPageOutline => self.handle_add_current_page_outline(),
             Message::RemoveOutlineItem(index) => {
                 self.handle_remove_outline_item(index);
                 Task::none()
@@ -442,9 +439,7 @@ impl App {
             }
             Message::OutlineDragHover(target) => {
                 if let Some((from, _)) = self.sidebar.outline_drag
-                    && let Some(doc) = self.document()
-                    && doc.outline.get(from).and_then(|i| i.page)
-                        == doc.outline.get(target).and_then(|i| i.page)
+                    && self.document().is_some_and(|doc| target < doc.outline.len())
                 {
                     self.sidebar.outline_drag = Some((from, target));
                 }
@@ -607,8 +602,34 @@ impl App {
                 self.handle_insert_blank_page();
                 Task::none()
             }
+            Message::ShowInsertBlankDialog => {
+                self.show_dialog(dialog::Kind::InsertBlankPages);
+                Task::none()
+            }
+            Message::ShowDeletePagesDialog => {
+                if self.can_delete() {
+                    self.show_dialog(dialog::Kind::DeletePages);
+                }
+                Task::none()
+            }
             Message::DeletePages => {
                 self.handle_delete_pages();
+                Task::none()
+            }
+            Message::DialogBlankPosition(pos) => {
+                self.dialog_blank_position(pos);
+                Task::none()
+            }
+            Message::DialogBlankAfterPage(raw) => {
+                self.dialog_blank_after_page(raw);
+                Task::none()
+            }
+            Message::DialogBlankCount(count) => {
+                self.dialog_blank_count(count);
+                Task::none()
+            }
+            Message::DialogBlankPaper(paper) => {
+                self.dialog_blank_paper(paper);
                 Task::none()
             }
             Message::Extract => self.handle_extract(),
