@@ -688,25 +688,63 @@ impl App {
             return Task::none();
         }
 
-        let orig_right_norm = self
-            .tab
-            .annotation
-            .saved_margin_split(source)
-            .unwrap_or(1.0);
+        let saved_split = self.tab.annotation.saved_margin_split(source);
+        let orig_right_norm = saved_split.unwrap_or(1.0);
         let span_x = (crop.x1 - crop.x0).max(engine::NormalizedCrop::MIN_SPAN);
+        let pt_per_norm = cur_w_pt / span_x;
         let right_margin_norm = (crop.x1 - orig_right_norm).max(0.0);
-        let right_margin_pt = (right_margin_norm / span_x) * cur_w_pt;
+        let right_margin_pt = right_margin_norm * pt_per_norm;
+        let already_widened = saved_split.is_some() || crop.x1 > orig_right_norm + 0.02;
 
-        if right_margin_pt >= MIN_MARGIN_PT || self.document_busy() {
+        // Detect whether any non-text-markup element already occupies the right side
+        // of the page (existing margin note, text box, shape, etc.). When present,
+        // never auto-widen again — place the new note on the right even if overlapping,
+        // and only widen later if the user manually drags it past the right edge.
+        let has_right_element = self.annotation_page_view(source).is_some_and(|view| {
+            let paper = view.paper_frame();
+            let aspect = paper.aspect().max(1e-4);
+            let right_zone_x = orig_right_norm - 0.28 * (orig_right_norm - crop.x0).max(0.2);
+            self.tab
+                .annotation
+                .page_annotations(source)
+                .into_iter()
+                .flatten()
+                .any(|ann| {
+                    if matches!(ann.shape, crate::annotation::model::Shape::Highlight { .. }) {
+                        return false;
+                    }
+                    let b = ann.rotated_visual_bounds(paper, paper.page_points);
+                    (b.x1 / aspect) > right_zone_x
+                })
+        });
+
+        let never_auto = self.hidden.margin_note_expand_mode
+            == crate::preferences::MarginNoteExpandMode::NeverAuto;
+
+        if never_auto
+            || already_widened
+            || has_right_element
+            || right_margin_pt >= MIN_MARGIN_PT
+            || self.document_busy()
+        {
             if let Some(view) = self.annotation_page_view(source) {
-                let x0 = if right_margin_pt >= MIN_MARGIN_PT {
-                    orig_right_norm
+                let default_card_norm = (220.0 / pt_per_norm).clamp(0.16, span_x * 0.36);
+                let (slot_x0, slot_x1) = if already_widened && right_margin_norm > 0.04 {
+                    // Anchor right next to original content edge with a consistent card width
+                    // instead of stretching all the way to the far right of an extra-wide page.
+                    let x0 = orig_right_norm;
+                    let x1 = (x0 + default_card_norm.max(right_margin_norm.min(0.42)))
+                        .min(crop.x1);
+                    (x0, x1)
                 } else {
-                    (crop.x1 - span_x * 0.28).max(crop.x0 + span_x * 0.65)
+                    // Overlay cleanly on the right edge of the current page without widening.
+                    let x1 = crop.x1;
+                    let x0 = (x1 - default_card_norm).max(crop.x0 + span_x * 0.58);
+                    (x0, x1)
                 };
                 self.tab
                     .annotation
-                    .begin_margin_note(source, view, quads, x0, crop.x1);
+                    .begin_margin_note(source, view, quads, slot_x0, slot_x1);
                 return iced::widget::operation::focus(AnnotationState::TEXT_FIELD);
             }
             return Task::none();

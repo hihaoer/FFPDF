@@ -14,6 +14,7 @@ pub mod paths;
 pub mod pdf_sync;
 pub mod rasterize;
 pub mod render;
+pub mod rich_text;
 pub mod state;
 pub mod tool;
 pub mod ui;

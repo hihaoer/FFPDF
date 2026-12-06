@@ -753,11 +753,78 @@ pub fn highlight_quad_screen(
 ) -> (Rectangle, f32) {
     let p0 = tf.norm_to_screen(a);
     let p1 = tf.norm_to_screen(b);
-    let pad_y = unit_px;
+    let pad_y = 0.35 * unit_px;
     let tl = Point::new(p0.x.min(p1.x), p0.y.min(p1.y) - pad_y);
     let size = Size::new((p1.x - p0.x).abs(), (p1.y - p0.y).abs() + pad_y * 2.0);
-    let radius = (2.5 * unit_px).max(1.0);
+    let radius = (2.2 * unit_px).max(1.0);
     (Rectangle::new(tl, size), radius)
+}
+
+/// Computes screen-space rectangles and corner radii for a multi-line highlight
+/// quad list, trimming any vertical overlap between horizontally overlapping
+/// adjacent lines so semi-transparent highlight bands never double-darken.
+pub fn highlight_quads_screen(
+    quads: &[(NormPoint, NormPoint)],
+    tf: PaperFrame,
+    unit_px: f32,
+) -> Vec<(Rectangle, f32)> {
+    let mut rects: Vec<(Rectangle, f32)> = quads
+        .iter()
+        .map(|&(a, b)| highlight_quad_screen(a, b, tf, unit_px))
+        .collect();
+    if rects.len() < 2 {
+        return rects;
+    }
+
+    let min_gap = (0.85 * unit_px).max(0.6);
+    let mut order: Vec<usize> = (0..rects.len()).collect();
+    order.sort_by(|&a, &b| {
+        rects[a]
+            .0
+            .y
+            .total_cmp(&rects[b].0.y)
+            .then_with(|| rects[a].0.x.total_cmp(&rects[b].0.x))
+    });
+
+    for idx_i in 0..order.len() {
+        let i = order[idx_i];
+        for &j in &order[idx_i + 1..] {
+            let ri = rects[i].0;
+            let rj = rects[j].0;
+            let ri_bot = ri.y + ri.height;
+            if rj.y > ri_bot + min_gap {
+                break;
+            }
+            let same_row = (rj.y - ri.y).abs() < ri.height.min(rj.height) * 0.45;
+            if same_row {
+                continue;
+            }
+            let horiz_overlap = ri.x.max(rj.x) < (ri.x + ri.width).min(rj.x + rj.width);
+            if !horiz_overlap {
+                continue;
+            }
+            if ri_bot + min_gap > rj.y {
+                let mid = (ri_bot + rj.y) * 0.5;
+                let half_gap = min_gap * 0.5;
+                let min_hi = (ri.height * 0.45).max(1.0);
+                let min_hj = (rj.height * 0.45).max(1.0);
+                let rj_bot = rj.y + rj.height;
+                let new_ri_bot = (mid - half_gap).max(ri.y + min_hi);
+                let new_rj_top = (mid + half_gap).min(rj_bot - min_hj);
+                let (final_i_bot, final_j_top) = if new_ri_bot <= new_rj_top {
+                    (new_ri_bot, new_rj_top)
+                } else {
+                    let split = (new_ri_bot + new_rj_top) * 0.5;
+                    (split, split)
+                };
+                rects[i].0.height = (final_i_bot - ri.y).max(1.0);
+                rects[j].0.y = final_j_top;
+                rects[j].0.height = (rj_bot - final_j_top).max(1.0);
+            }
+        }
+    }
+
+    rects
 }
 
 /// Single concentric layer of the 16-step analytical Gaussian bubble drop shadow.

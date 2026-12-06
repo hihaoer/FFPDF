@@ -751,6 +751,10 @@ impl App {
                 self.handle_set_margin_note_expand_all(expand_all);
                 Task::none()
             }
+            Message::SetMarginNoteExpandMode(mode) => {
+                self.handle_set_margin_note_expand_mode(mode);
+                Task::none()
+            }
             Message::SetTabBarMode(mode) => {
                 self.handle_set_tab_bar_mode(mode);
                 Task::none()

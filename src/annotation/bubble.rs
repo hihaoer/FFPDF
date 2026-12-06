@@ -254,6 +254,8 @@ pub enum LaidOutItem {
 pub struct BubbleLayout {
     pub body_size: Size,
     pub items: Vec<LaidOutItem>,
+    /// Present when the bubble content contains Markdown or LaTeX syntax.
+    pub rich: Option<Arc<super::rich_text::RichDocLayout>>,
 }
 
 fn measure_single_run(text: &str, font_px: f32, font: iced::Font) -> Size {
@@ -385,11 +387,39 @@ fn compute_bubble_layout(
     font_family: FontChoice,
 ) -> BubbleLayout {
     let m = BubbleMetrics::for_font(font_px);
-    let regular_font = font_family.to_iced_font();
-    let strong_font = font_family.to_iced_strong();
     let inner_max_w = max_body_width
         .map(|w| (w - m.pad_x * 2.0).max(m.font_px * 2.5))
         .unwrap_or(f32::INFINITY);
+
+    if super::rich_text::has_rich_syntax(content) {
+        let rich = super::rich_text::layout_rich_text_cached(
+            content,
+            super::rich_text::RichLayoutOptions {
+                font_px: m.font_px,
+                max_width: inner_max_w,
+                line_height: 1.48,
+                paragraph_spacing: 1.85,
+                font_family,
+                allow_bubble_pills: true,
+            },
+        );
+        let content_w = rich.size.width.max(m.font_px * 2.0) + m.pad_x * 2.0;
+        let body_w = match max_body_width {
+            Some(fixed) => fixed.max(m.font_px * 3.5 + m.pad_x * 2.0),
+            None => content_w,
+        };
+        let body_h = (rich.size.height + m.pad_y * 2.0)
+            .max(min_body_height)
+            .max(m.row_h + m.pad_y * 2.0);
+        return BubbleLayout {
+            body_size: Size::new(body_w, body_h),
+            items: Vec::new(),
+            rich: Some(rich),
+        };
+    }
+
+    let regular_font = font_family.to_iced_font();
+    let strong_font = font_family.to_iced_strong();
 
     let text_line_h = measure_single_run("Ag中", m.font_px, regular_font).height;
     let pill_text_h = measure_single_run("Ag中", m.pill_font_px, strong_font).height;
@@ -567,6 +597,7 @@ fn compute_bubble_layout(
     BubbleLayout {
         body_size: Size::new(body_w, body_h),
         items,
+        rich: None,
     }
 }
 
@@ -735,6 +766,18 @@ pub fn draw_bubble(
     );
 
     draw_bubble_backdrop(frame, render_body, tail, font_px, style);
+
+    if let Some(rich) = &layout.rich {
+        super::render::draw_rich_layout(
+            frame,
+            rich,
+            Point::new(render_body.x + m.pad_x, render_body.y + m.pad_y),
+            None,
+            style.font_family,
+            super::rich_text::RichPalette::from_bubble(pal),
+        );
+        return;
+    }
 
     let regular_font = style.font_family.to_iced_font();
     let strong_font = style.font_family.to_iced_strong();

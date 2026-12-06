@@ -5119,13 +5119,13 @@ fn manual_expand_and_word_style_auto_expand_margin_note_end_to_end() {
     ));
     let anns_after_second = app.tab.annotation.page_annotations(0).unwrap();
     assert_eq!(anns_after_second.len(), 2);
-    let second_y0 = match &anns_after_second[1].shape {
-        crate::annotation::model::Shape::MarginNote { box_a, .. } => box_a.y,
+    let (second_x0, second_y0) = match &anns_after_second[1].shape {
+        crate::annotation::model::Shape::MarginNote { box_a, .. } => (box_a.x, box_a.y),
         other => panic!("expected second MarginNote, got {other:?}"),
     };
     assert!(
-        second_y0 > first_y0 + 0.04,
-        "second margin note ({second_y0}) should stack cleanly below first ({first_y0})"
+        (second_y0 - first_y0).abs() < 0.02 && second_x0 >= 1.0,
+        "second margin note ({second_x0}, {second_y0}) should stay aligned on the right slot (allowing overlap with first at y={first_y0})"
     );
 
     // 3. Moving a MarginNote shifts box_a/box_b while keeping source `quads` anchored in place!
@@ -6026,5 +6026,204 @@ fn margin_note_only_widens_again_when_box_moved_outside_page() {
     assert!(
         final_w > widened_w + 100.0,
         "dragging margin note past page edge must widen on demand: {widened_w} -> {final_w} (note {second_id:?})"
+    );
+}
+
+#[test]
+fn selection_and_multiline_highlight_rects_never_vertically_overlap() {
+    use crate::annotation::geometry::{NormPoint, PaperFrame};
+    use crate::engine::text::{Glyph, PageText, Rect};
+
+    // Simulate tight academic paper lines whose PDFium `loose_bounds` overlap by 2.5pt.
+    let glyphs = vec![
+        Glyph {
+            ch: 'A',
+            rect: Rect {
+                x0: 40.0,
+                y0: 100.0,
+                x1: 120.0,
+                y1: 115.5,
+            },
+            size: 11.0,
+            style: 0,
+        },
+        Glyph {
+            ch: '\n',
+            rect: Rect::default(),
+            size: 0.0,
+            style: 0,
+        },
+        Glyph {
+            ch: 'B',
+            rect: Rect {
+                x0: 40.0,
+                y0: 113.0,
+                x1: 120.0,
+                y1: 128.5,
+            },
+            size: 11.0,
+            style: 0,
+        },
+    ];
+    let page_text = PageText::new(glyphs);
+    let sel_rects = page_text.rects(0..3);
+    assert_eq!(sel_rects.len(), 2);
+    assert!(
+        sel_rects[0].y1 < sel_rects[1].y0,
+        "adjacent selection rows must not vertically overlap: row0={:?}, row1={:?}",
+        sel_rects[0],
+        sel_rects[1]
+    );
+
+    // Multi-line highlight quads with overlapping raw bounds must also de-overlap cleanly.
+    let tf = PaperFrame::identity(
+        Rectangle::new(Point::ORIGIN, Size::new(600.0, 800.0)),
+        Size::new(600.0, 800.0),
+    );
+    let quads = vec![
+        (NormPoint::new(0.10, 0.200), NormPoint::new(0.60, 0.220)),
+        (NormPoint::new(0.10, 0.217), NormPoint::new(0.60, 0.237)),
+    ];
+    let screen = crate::annotation::paths::highlight_quads_screen(&quads, tf, 1.0);
+    assert_eq!(screen.len(), 2);
+    let r0_bot = screen[0].0.y + screen[0].0.height;
+    let r1_top = screen[1].0.y;
+    assert!(
+        r0_bot < r1_top,
+        "adjacent highlight rows must leave a crisp gap without stacking: r0_bot={r0_bot}, r1_top={r1_top}"
+    );
+}
+
+#[test]
+fn margin_note_never_auto_widens_when_right_elements_exist_or_setting_disabled() {
+    use crate::annotation::geometry::NormPoint;
+    use crate::annotation::model::{Annotation, AnnotationId, AnnotationStyle, Shape};
+    use crate::preferences::MarginNoteExpandMode;
+
+    // Case 1: Existing right-side shape blocks auto-widen; note stays on right allowing overlap.
+    let (mut app, _) = App::boot(Options::default());
+    app.open(fixture_path());
+    settle(&mut app, |a| a.document().is_some());
+    let orig_w = app.tab.viewer.size(0).width;
+
+    // Place a rectangle on the right half of page 0.
+    let mut loaded = crate::annotation::pdf_sync::LoadedDocumentAnnotations::empty();
+    loaded.pages.insert(
+        0,
+        vec![Annotation {
+            id: AnnotationId(1),
+            shape: Shape::Rect {
+                a: NormPoint::new(0.74, 0.18),
+                b: NormPoint::new(0.95, 0.34),
+            },
+            style: AnnotationStyle::default_shape(),
+            rotation: 0.0,
+        }],
+    );
+    app.tab.annotation.load_document_annotations(loaded);
+
+    let _ = app.begin_margin_note_with_auto_expand(
+        0,
+        vec![(NormPoint::new(0.12, 0.20), NormPoint::new(0.45, 0.23))],
+    );
+    assert!(
+        app.jobs.pending_edit.is_none(),
+        "must not auto-widen when right-side element already exists"
+    );
+    assert!((app.tab.viewer.size(0).width - orig_w).abs() < 0.5);
+    assert!(app.tab.annotation.is_text_editing());
+
+    // Case 2: Setting `MarginNoteExpandMode::NeverAuto` suppresses initial auto-widen even on pristine page.
+    let (mut app2, _) = App::boot(Options::default());
+    app2.open(fixture_path());
+    settle(&mut app2, |a| a.document().is_some());
+    let orig_w2 = app2.tab.viewer.size(0).width;
+    let _ = app2.update(Message::SetMarginNoteExpandMode(
+        MarginNoteExpandMode::NeverAuto,
+    ));
+    assert_eq!(
+        app2.hidden.margin_note_expand_mode,
+        MarginNoteExpandMode::NeverAuto
+    );
+    let _ = app2.begin_margin_note_with_auto_expand(
+        0,
+        vec![(NormPoint::new(0.12, 0.20), NormPoint::new(0.45, 0.23))],
+    );
+    assert!(
+        app2.jobs.pending_edit.is_none(),
+        "NeverAuto setting must not widen page when adding a margin note"
+    );
+    assert!((app2.tab.viewer.size(0).width - orig_w2).abs() < 0.5);
+    assert!(app2.tab.annotation.is_text_editing());
+}
+
+#[test]
+fn markdown_and_latex_rasterize_across_text_margin_note_and_bubble() {
+    use std::collections::HashMap;
+    use crate::annotation::geometry::NormPoint;
+    use crate::annotation::model::{
+        AnchorSide, Annotation, AnnotationId, AnnotationStyle, Shape, TextKind,
+    };
+
+    let rich_text = "# 定理\n**能量**公式：$E = \\frac{1}{2}mv^2 + \\sqrt{a^2 + b^2}$";
+    let rich_bubble = "[公式] 满足 **$\\sum_{i=1}^{n} x_i \\le 1$** [[重点]]";
+
+    let anns = vec![
+        Annotation {
+            id: AnnotationId(10),
+            shape: Shape::Text {
+                anchor: NormPoint::new(0.10, 0.15),
+                kind: TextKind::Area {
+                    end: NormPoint::new(0.65, 0.35),
+                },
+                content: rich_text.to_string(),
+            },
+            style: AnnotationStyle::default_text(),
+            rotation: 0.0,
+        },
+        Annotation {
+            id: AnnotationId(11),
+            shape: Shape::MarginNote {
+                quads: vec![(NormPoint::new(0.12, 0.40), NormPoint::new(0.45, 0.43))],
+                box_a: NormPoint::new(0.70, 0.40),
+                box_b: NormPoint::new(0.96, 0.56),
+                content: rich_text.to_string(),
+                control_points: Vec::new(),
+                highlight_side: AnchorSide::Auto,
+                box_side: AnchorSide::Auto,
+            },
+            style: AnnotationStyle::default_margin_note(),
+            rotation: 0.0,
+        },
+        Annotation {
+            id: AnnotationId(12),
+            shape: Shape::Bubble {
+                anchor: NormPoint::new(0.20, 0.65),
+                kind: TextKind::Point,
+                tail: crate::annotation::bubble::BubbleTail::default(),
+                content: rich_bubble.to_string(),
+            },
+            style: AnnotationStyle::default_bubble(),
+            rotation: 0.0,
+        },
+    ];
+
+    let mut pages = HashMap::new();
+    pages.insert(0, anns.clone());
+    let _snapshot = crate::annotation::rasterize::AnnotationExportSnapshot {
+        visible: true,
+        pages,
+        page_margin_splits: HashMap::new(),
+    };
+
+    let mut rgb = image::RgbImage::from_pixel(600, 800, image::Rgb([255, 255, 255]));
+    crate::annotation::rasterize::composite_annotations_onto_rgb(
+        &mut rgb,
+        &anns,
+        Size::new(600.0, 800.0),
+    );
+    assert!(
+        rgb.pixels().any(|p| p.0[0] < 245 || p.0[1] < 245 || p.0[2] < 245),
+        "rasterizing Markdown + LaTeX annotations must paint visible pixels"
     );
 }

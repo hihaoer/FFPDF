@@ -28,7 +28,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use iced::{Point, Rectangle, Size};
+use iced::{Color, Point, Rectangle, Size};
 use lopdf::{Dictionary, Document as LopdfDoc, Object, ObjectId, Stream, StringFormat};
 use pdfium_render::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -1500,8 +1500,7 @@ fn build_vector_appearance_stream(
                     add_gs(&mut ext_gstates, "GS0", op, true);
                     let _ = writeln!(stream, "q /GS0 gs {r:.3} {g:.3} {b:.3} rg");
                     let mut pw = PdfPathWriter::new(basis, None);
-                    for &(qa, qb) in quads {
-                        let (rect, radius) = paths::highlight_quad_screen(qa, qb, pt_tf, 1.0);
+                    for (rect, radius) in paths::highlight_quads_screen(quads, pt_tf, 1.0) {
                         paths::emit_rounded_rect(&mut pw, rect, radius);
                     }
                     stream.push_str(&pw.finish());
@@ -1746,36 +1745,71 @@ fn build_vector_appearance_stream(
                 }
             };
             let font_pt = style.font_size.clamp(6.0, 144.0);
-            let (paragraphs, _) = layout_text_paragraphs_with_font(
-                content,
-                font_pt,
-                max_w,
-                style.line_height,
-                style.paragraph_spacing,
-                style.font_family,
-            );
             let [r, g, b, _] = style.color;
-            let _ = writeln!(stream, "/Tx BMC\nq /GS0 gs {r:.3} {g:.3} {b:.3} rg");
-            let line_step = font_pt * style.line_height.max(1.0);
-            for para in paragraphs {
-                let wrapped = wrap_pdf_lines(para.text, max_w, font_pt);
-                for (line_idx, line) in wrapped.into_iter().enumerate() {
-                    if line.is_empty() {
-                        continue;
+            if super::rich_text::has_rich_syntax(content) {
+                let layout = super::rich_text::layout_rich_text_cached(
+                    content,
+                    super::rich_text::RichLayoutOptions {
+                        font_px: font_pt,
+                        max_width: max_w,
+                        line_height: style.line_height,
+                        paragraph_spacing: style.paragraph_spacing,
+                        font_family: style.font_family,
+                        allow_bubble_pills: false,
+                    },
+                );
+                let clip_h = match *kind {
+                    TextKind::Point => None,
+                    TextKind::Area { end } => {
+                        let p1 = pt_tf.norm_to_screen(end);
+                        Some((p1.y - p0.y).abs().max(font_pt * style.line_height))
                     }
-                    let vy = origin.y + para.y_offset + line_idx as f32 * line_step + font_pt * 0.85;
-                    write_pdf_text_line(
-                        &mut stream,
-                        &line,
-                        origin.x,
-                        vy,
-                        font_pt,
-                        basis,
-                        rot_info,
-                    );
+                };
+                let ink = Color::from_rgba(r, g, b, op);
+                stream.push_str("/Tx BMC\n");
+                emit_rich_layout_to_pdf_stream(
+                    &mut stream,
+                    &mut ext_gstates,
+                    &layout,
+                    origin,
+                    clip_h,
+                    super::rich_text::RichPalette::from_ink(ink),
+                    basis,
+                    rot_info,
+                );
+                stream.push_str("EMC\n");
+            } else {
+                let (paragraphs, _) = layout_text_paragraphs_with_font(
+                    content,
+                    font_pt,
+                    max_w,
+                    style.line_height,
+                    style.paragraph_spacing,
+                    style.font_family,
+                );
+                let _ = writeln!(stream, "/Tx BMC\nq /GS0 gs {r:.3} {g:.3} {b:.3} rg");
+                let line_step = font_pt * style.line_height.max(1.0);
+                for para in paragraphs {
+                    let wrapped = wrap_pdf_lines(para.text, max_w, font_pt);
+                    for (line_idx, line) in wrapped.into_iter().enumerate() {
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let vy =
+                            origin.y + para.y_offset + line_idx as f32 * line_step + font_pt * 0.85;
+                        write_pdf_text_line(
+                            &mut stream,
+                            &line,
+                            origin.x,
+                            vy,
+                            font_pt,
+                            basis,
+                            rot_info,
+                        );
+                    }
                 }
+                stream.push_str("Q\nEMC\n");
             }
-            stream.push_str("Q\nEMC\n");
         }
         Shape::Bubble {
             anchor,
@@ -1835,66 +1869,81 @@ fn build_vector_appearance_stream(
             );
 
             // 2. Bubble text & inline pills inside `/Tx BMC ... EMC`
-            stream.push_str("/Tx BMC\nq\n");
-            for item in &layout.items {
-                match item {
-                    LaidOutItem::Text { text, pos } => {
-                        let _ = writeln!(
-                            stream,
-                            "/GS_TEXT gs {:.3} {:.3} {:.3} rg",
-                            bp.text.r, bp.text.g, bp.text.b
-                        );
-                        write_pdf_text_line(
-                            &mut stream,
+            if let Some(rich) = &layout.rich {
+                stream.push_str("/Tx BMC\n");
+                emit_rich_layout_to_pdf_stream(
+                    &mut stream,
+                    &mut ext_gstates,
+                    rich,
+                    Point::new(body.x + metrics.pad_x, body.y + metrics.pad_y),
+                    None,
+                    super::rich_text::RichPalette::from_bubble(bp),
+                    basis,
+                    rot_info,
+                );
+                stream.push_str("EMC\n");
+            } else {
+                stream.push_str("/Tx BMC\nq\n");
+                for item in &layout.items {
+                    match item {
+                        LaidOutItem::Text { text, pos } => {
+                            let _ = writeln!(
+                                stream,
+                                "/GS_TEXT gs {:.3} {:.3} {:.3} rg",
+                                bp.text.r, bp.text.g, bp.text.b
+                            );
+                            write_pdf_text_line(
+                                &mut stream,
+                                text,
+                                body.x + pos.x,
+                                body.y + pos.y + font_pt * 0.85,
+                                font_pt,
+                                basis,
+                                rot_info,
+                            );
+                        }
+                        LaidOutItem::Pill {
                             text,
-                            body.x + pos.x,
-                            body.y + pos.y + font_pt * 0.85,
-                            font_pt,
-                            basis,
-                            rot_info,
-                        );
-                    }
-                    LaidOutItem::Pill {
-                        text,
-                        rect,
-                        solid,
-                        text_pos,
-                    } => {
-                        let abs_rect = Rectangle::new(
-                            Point::new(body.x + rect.x, body.y + rect.y),
-                            rect.size(),
-                        );
-                        let (gs_name, bg_c, tx_c) = if *solid {
-                            ("GS_SOLID", bp.solid_pill_bg, bp.solid_pill_text)
-                        } else {
-                            ("GS_SOFT", bp.soft_pill_bg, bp.soft_pill_text)
-                        };
-                        let mut pill_pw = PdfPathWriter::new(basis, rot_info);
-                        paths::emit_rounded_rect(&mut pill_pw, abs_rect, abs_rect.height * 0.45);
-                        let _ = writeln!(
-                            stream,
-                            "q /{gs_name} gs {:.3} {:.3} {:.3} rg\n{}f Q",
-                            bg_c.r, bg_c.g, bg_c.b, pill_pw.finish()
-                        );
-                        let pill_font = (font_pt * 0.86).max(6.0);
-                        let _ = writeln!(
-                            stream,
-                            "/GS_TEXT gs {:.3} {:.3} {:.3} rg",
-                            tx_c.r, tx_c.g, tx_c.b
-                        );
-                        write_pdf_text_line(
-                            &mut stream,
-                            text,
-                            body.x + text_pos.x,
-                            body.y + text_pos.y + pill_font * 0.85,
-                            pill_font,
-                            basis,
-                            rot_info,
-                        );
+                            rect,
+                            solid,
+                            text_pos,
+                        } => {
+                            let abs_rect = Rectangle::new(
+                                Point::new(body.x + rect.x, body.y + rect.y),
+                                rect.size(),
+                            );
+                            let (gs_name, bg_c, tx_c) = if *solid {
+                                ("GS_SOLID", bp.solid_pill_bg, bp.solid_pill_text)
+                            } else {
+                                ("GS_SOFT", bp.soft_pill_bg, bp.soft_pill_text)
+                            };
+                            let mut pill_pw = PdfPathWriter::new(basis, rot_info);
+                            paths::emit_rounded_rect(&mut pill_pw, abs_rect, abs_rect.height * 0.45);
+                            let _ = writeln!(
+                                stream,
+                                "q /{gs_name} gs {:.3} {:.3} {:.3} rg\n{}f Q",
+                                bg_c.r, bg_c.g, bg_c.b, pill_pw.finish()
+                            );
+                            let pill_font = (font_pt * 0.86).max(6.0);
+                            let _ = writeln!(
+                                stream,
+                                "/GS_TEXT gs {:.3} {:.3} {:.3} rg",
+                                tx_c.r, tx_c.g, tx_c.b
+                            );
+                            write_pdf_text_line(
+                                &mut stream,
+                                text,
+                                body.x + text_pos.x,
+                                body.y + text_pos.y + pill_font * 0.85,
+                                pill_font,
+                                basis,
+                                rot_info,
+                            );
+                        }
                     }
                 }
+                stream.push_str("Q\nEMC\n");
             }
-            stream.push_str("Q\nEMC\n");
         }
         Shape::MarginNote {
             quads,
@@ -1915,8 +1964,7 @@ fn build_vector_appearance_stream(
                 add_gs(&mut ext_gstates, "GS_HL", 0.36 * op, true);
                 let _ = writeln!(stream, "q /GS_HL gs {r:.3} {g:.3} {b:.3} rg");
                 let mut hl_pw = PdfPathWriter::new(basis, None);
-                for &(qa, qb) in quads {
-                    let (qrect, rad) = paths::highlight_quad_screen(qa, qb, pt_tf, 1.0);
+                for (qrect, rad) in paths::highlight_quads_screen(quads, pt_tf, 1.0) {
                     paths::emit_rounded_rect(&mut hl_pw, qrect, rad);
                 }
                 stream.push_str(&hl_pw.finish());
@@ -1987,38 +2035,67 @@ fn build_vector_appearance_stream(
                 card_ops
             );
 
-            // 4. Note text inside `/Tx BMC ... EMC`
+            // 4. Note text inside `/Tx BMC ... EMC` (supports Markdown + LaTeX)
             let font_pt = metrics.font_px.clamp(6.0, 72.0);
-            let (paragraphs, _) = layout_text_paragraphs_with_font(
-                content,
-                font_pt,
-                text_rect.width,
-                metrics.line_height,
-                style.paragraph_spacing,
-                style.font_family,
-            );
-            let _ = writeln!(stream, "/Tx BMC\nq /GS_FULL gs 0.140 0.150 0.170 rg");
-            let line_step = font_pt * metrics.line_height;
-            for para in paragraphs {
-                let wrapped = wrap_pdf_lines(para.text, text_rect.width, font_pt);
-                for (line_idx, line) in wrapped.into_iter().enumerate() {
-                    if line.is_empty() {
-                        continue;
+            if super::rich_text::has_rich_syntax(content) {
+                let layout = super::rich_text::layout_rich_text_cached(
+                    content,
+                    super::rich_text::RichLayoutOptions {
+                        font_px: font_pt,
+                        max_width: text_rect.width,
+                        line_height: metrics.line_height,
+                        paragraph_spacing: style.paragraph_spacing,
+                        font_family: style.font_family,
+                        allow_bubble_pills: false,
+                    },
+                );
+                let ink = Color::from_rgba(0.14, 0.15, 0.17, op);
+                stream.push_str("/Tx BMC\n");
+                emit_rich_layout_to_pdf_stream(
+                    &mut stream,
+                    &mut ext_gstates,
+                    &layout,
+                    text_rect.position(),
+                    Some(text_rect.height),
+                    super::rich_text::RichPalette::from_ink(ink),
+                    basis,
+                    None,
+                );
+                stream.push_str("EMC\n");
+            } else {
+                let (paragraphs, _) = layout_text_paragraphs_with_font(
+                    content,
+                    font_pt,
+                    text_rect.width,
+                    metrics.line_height,
+                    style.paragraph_spacing,
+                    style.font_family,
+                );
+                let _ = writeln!(stream, "/Tx BMC\nq /GS_FULL gs 0.140 0.150 0.170 rg");
+                let line_step = font_pt * metrics.line_height;
+                for para in paragraphs {
+                    let wrapped = wrap_pdf_lines(para.text, text_rect.width, font_pt);
+                    for (line_idx, line) in wrapped.into_iter().enumerate() {
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let vy = text_rect.y
+                            + para.y_offset
+                            + line_idx as f32 * line_step
+                            + font_pt * 0.85;
+                        write_pdf_text_line(
+                            &mut stream,
+                            &line,
+                            text_rect.x,
+                            vy,
+                            font_pt,
+                            basis,
+                            None,
+                        );
                     }
-                    let vy =
-                        text_rect.y + para.y_offset + line_idx as f32 * line_step + font_pt * 0.85;
-                    write_pdf_text_line(
-                        &mut stream,
-                        &line,
-                        text_rect.x,
-                        vy,
-                        font_pt,
-                        basis,
-                        None,
-                    );
                 }
+                stream.push_str("Q\nEMC\n");
             }
-            stream.push_str("Q\nEMC\n");
         }
         Shape::Image { a, b, png, .. } => {
             let rgba = image::load_from_memory_with_format(png.as_slice(), image::ImageFormat::Png)
@@ -2275,6 +2352,230 @@ fn write_pdf_text_line(
     let b = basis.x_axis.1 * cos + basis.y_axis.1 * sin;
     let c = basis.x_axis.0 * sin - basis.y_axis.0 * cos;
     let d = basis.x_axis.1 * sin - basis.y_axis.1 * cos;
+
+    let _ = writeln!(stream, "BT {a:.4} {b:.4} {c:.4} {d:.4} {bx:.3} {by:.3} Tm");
+    let mut chars = line.chars().peekable();
+    while let Some(&first) = chars.peek() {
+        let ascii_run = first.is_ascii() && (0x20..=0x7E).contains(&(first as u32));
+        let mut run = String::new();
+        while let Some(&ch) = chars.peek() {
+            let is_a = ch.is_ascii() && (0x20..=0x7E).contains(&(ch as u32));
+            if is_a != ascii_run {
+                break;
+            }
+            run.push(ch);
+            chars.next();
+        }
+        if ascii_run {
+            let _ = write!(stream, "/Helv {font_pt:.2} Tf (");
+            for ch in run.chars() {
+                match ch {
+                    '\\' | '(' | ')' => {
+                        stream.push('\\');
+                        stream.push(ch);
+                    }
+                    other => stream.push(other),
+                }
+            }
+            stream.push_str(") Tj\n");
+        } else {
+            let _ = write!(stream, "/STSong {font_pt:.2} Tf <");
+            for unit in run.encode_utf16() {
+                let _ = write!(stream, "{unit:04X}");
+            }
+            stream.push_str("> Tj\n");
+        }
+    }
+    stream.push_str("ET\n");
+}
+
+/// Emits a cached Markdown + LaTeX [`RichDocLayout`] as pure-vector PDF drawing
+/// & text operators inside an annotation's `/AP /N` Form XObject stream.
+#[allow(clippy::too_many_arguments)]
+fn emit_rich_layout_to_pdf_stream(
+    stream: &mut String,
+    ext_gstates: &mut Dictionary,
+    layout: &super::rich_text::RichDocLayout,
+    origin: Point,
+    clip_height: Option<f32>,
+    palette: super::rich_text::RichPalette,
+    basis: PagePdfBasis,
+    rot: Option<(Point, f32)>,
+) {
+    use super::rich_text::{RichOp, RichTone};
+
+    let ensure_tone_gs = |ext: &mut Dictionary, tone: RichTone, alpha: f32| -> &'static str {
+        let name = match tone {
+            RichTone::Primary => "GS_RP",
+            RichTone::Muted => "GS_RM",
+            RichTone::CodeBg => "GS_RC",
+            RichTone::Rule => "GS_RR",
+            RichTone::SoftPillBg => "GS_RSPB",
+            RichTone::SoftPillText => "GS_RSPT",
+            RichTone::SolidPillBg => "GS_RLPB",
+            RichTone::SolidPillText => "GS_RLPT",
+        };
+        if ext.get(name.as_bytes()).is_err() {
+            let mut gs = Dictionary::new();
+            gs.set("Type", Object::Name(b"ExtGState".to_vec()));
+            gs.set("ca", Object::Real(f64::from(alpha.clamp(0.01, 1.0))));
+            gs.set("CA", Object::Real(f64::from(alpha.clamp(0.01, 1.0))));
+            gs.set("BM", Object::Name(b"Normal".to_vec()));
+            ext.set(name, Object::Dictionary(gs));
+        }
+        name
+    };
+
+    let max_y = clip_height.map(|h| origin.y + h);
+    for op in &layout.ops {
+        match op {
+            RichOp::FillRoundedRect { rect, radius, tone } => {
+                let y = origin.y + rect.y;
+                if max_y.is_some_and(|my| y >= my) {
+                    continue;
+                }
+                let c = palette.color(*tone);
+                let gs = ensure_tone_gs(ext_gstates, *tone, c.a);
+                let abs = Rectangle::new(Point::new(origin.x + rect.x, y), rect.size());
+                let mut pw = PdfPathWriter::new(basis, rot);
+                paths::emit_rounded_rect(&mut pw, abs, *radius);
+                let _ = writeln!(
+                    stream,
+                    "q /{gs} gs {:.3} {:.3} {:.3} rg\n{}f Q",
+                    c.r,
+                    c.g,
+                    c.b,
+                    pw.finish()
+                );
+            }
+            RichOp::Line {
+                from,
+                to,
+                width,
+                tone,
+            } => {
+                let y0 = origin.y + from.y;
+                let y1 = origin.y + to.y;
+                if max_y.is_some_and(|my| y0.min(y1) >= my) {
+                    continue;
+                }
+                let c = palette.color(*tone);
+                let gs = ensure_tone_gs(ext_gstates, *tone, c.a);
+                let mut pw = PdfPathWriter::new(basis, rot);
+                pw.move_to(origin.x + from.x, y0);
+                pw.line_to(origin.x + to.x, y1);
+                let _ = writeln!(
+                    stream,
+                    "q /{gs} gs {:.3} {:.3} {:.3} RG {:.2} w 1 J\n{}S Q",
+                    c.r,
+                    c.g,
+                    c.b,
+                    width.max(0.5),
+                    pw.finish()
+                );
+            }
+            RichOp::Polyline {
+                points,
+                width,
+                tone,
+            } => {
+                if points.len() < 2 {
+                    continue;
+                }
+                let shifted: Vec<Point> = points
+                    .iter()
+                    .map(|p| Point::new(origin.x + p.x, origin.y + p.y))
+                    .collect();
+                if max_y.is_some_and(|my| shifted.iter().all(|p| p.y >= my)) {
+                    continue;
+                }
+                let c = palette.color(*tone);
+                let gs = ensure_tone_gs(ext_gstates, *tone, c.a);
+                let mut pw = PdfPathWriter::new(basis, rot);
+                paths::emit_polyline(&mut pw, &shifted, false);
+                let _ = writeln!(
+                    stream,
+                    "q /{gs} gs {:.3} {:.3} {:.3} RG {:.2} w 1 J 1 j\n{}S Q",
+                    c.r,
+                    c.g,
+                    c.b,
+                    width.max(0.5),
+                    pw.finish()
+                );
+            }
+            RichOp::Text {
+                text,
+                pos,
+                font_px,
+                style,
+                tone,
+            } => {
+                let y = origin.y + pos.y;
+                if text.is_empty() || max_y.is_some_and(|my| y >= my) {
+                    continue;
+                }
+                let c = palette.color(*tone);
+                let gs = ensure_tone_gs(ext_gstates, *tone, c.a);
+                let font_pt = font_px.clamp(4.5, 144.0);
+                let vx = origin.x + pos.x;
+                let vy = y + font_pt * 0.85;
+                let _ = write!(stream, "q /{gs} gs {:.3} {:.3} {:.3} rg ", c.r, c.g, c.b);
+                if style.bold {
+                    let bold_w = (font_pt * 0.032).clamp(0.25, 1.1);
+                    let _ = write!(
+                        stream,
+                        "{:.3} {:.3} {:.3} RG {bold_w:.2} w 2 Tr ",
+                        c.r, c.g, c.b
+                    );
+                }
+                stream.push('\n');
+                write_pdf_text_line_styled(
+                    stream,
+                    text,
+                    vx,
+                    vy,
+                    font_pt,
+                    style.italic,
+                    basis,
+                    rot,
+                );
+                stream.push_str("Q\n");
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_pdf_text_line_styled(
+    stream: &mut String,
+    line: &str,
+    vx: f32,
+    vy: f32,
+    font_pt: f32,
+    italic: bool,
+    basis: PagePdfBasis,
+    rot: Option<(Point, f32)>,
+) {
+    if !italic {
+        write_pdf_text_line(stream, line, vx, vy, font_pt, basis, rot);
+        return;
+    }
+    let (rx, ry, cos, sin) = if let Some((c, angle)) = rot {
+        let (cos, sin) = (angle.cos(), angle.sin());
+        let dx = vx - c.x;
+        let dy = vy - c.y;
+        (c.x + dx * cos - dy * sin, c.y + dx * sin + dy * cos, cos, sin)
+    } else {
+        (vx, vy, 1.0, 0.0)
+    };
+    let (bx, by) = basis.visual_to_pdf(rx, ry);
+    let skew = 0.21_f32;
+    let a = basis.x_axis.0 * cos + basis.y_axis.0 * sin;
+    let b = basis.x_axis.1 * cos + basis.y_axis.1 * sin;
+    let up_x = basis.x_axis.0 * sin - basis.y_axis.0 * cos;
+    let up_y = basis.x_axis.1 * sin - basis.y_axis.1 * cos;
+    let c = up_x + a * skew;
+    let d = up_y + b * skew;
 
     let _ = writeln!(stream, "BT {a:.4} {b:.4} {c:.4} {d:.4} {bx:.3} {by:.3} Tm");
     let mut chars = line.chars().peekable();
@@ -3260,5 +3561,90 @@ mod tests {
         assert_eq!(loaded.pages.get(&0).unwrap(), &[ann]);
         assert_eq!(reopened.pages().get(0).unwrap().annotations().len(), 0);
         assert!(read_annotation_index(&reopened).is_none());
+    }
+
+    #[test]
+    fn markdown_and_latex_freetext_annotations_roundtrip_with_vector_appearance() {
+        let pdfium = bind_test_pdfium();
+        let mut doc = pdfium.create_new_pdf().unwrap();
+        let _ = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4()).unwrap();
+
+        let rich_text = "# 推导\n**能量**：$E = \\frac{1}{2} m v^2 + \\sqrt{a^2 + b^2}$";
+        let rich_bubble = "[推导] **$\\sum_{i=1}^{n} \\alpha_i \\le 1$** [[重点]]";
+        let anns = vec![
+            Annotation {
+                id: AnnotationId(201),
+                shape: Shape::Text {
+                    anchor: NormPoint::new(0.10, 0.12),
+                    kind: TextKind::Area {
+                        end: NormPoint::new(0.75, 0.30),
+                    },
+                    content: rich_text.to_string(),
+                },
+                style: AnnotationStyle::default_text(),
+                rotation: 0.0,
+            },
+            Annotation {
+                id: AnnotationId(202),
+                shape: Shape::MarginNote {
+                    quads: vec![(NormPoint::new(0.10, 0.38), NormPoint::new(0.50, 0.41))],
+                    box_a: NormPoint::new(0.66, 0.38),
+                    box_b: NormPoint::new(0.96, 0.56),
+                    content: rich_text.to_string(),
+                    control_points: Vec::new(),
+                    highlight_side: AnchorSide::Auto,
+                    box_side: AnchorSide::Auto,
+                },
+                style: AnnotationStyle::default_margin_note(),
+                rotation: 0.0,
+            },
+            Annotation {
+                id: AnnotationId(203),
+                shape: Shape::Bubble {
+                    anchor: NormPoint::new(0.15, 0.68),
+                    kind: TextKind::Point,
+                    tail: crate::annotation::bubble::BubbleTail::default(),
+                    content: rich_bubble.to_string(),
+                },
+                style: AnnotationStyle::default_bubble(),
+                rotation: 0.0,
+            },
+        ];
+
+        let mut pages = HashMap::new();
+        pages.insert(0, anns.clone());
+        let snapshot = AnnotationExportSnapshot {
+            visible: true,
+            pages,
+            page_margin_splits: HashMap::new(),
+        };
+
+        apply_annotations_to_document(pdfium, &mut doc, &snapshot, STAMP_DPI).unwrap();
+        let saved = doc.save_to_bytes().unwrap();
+        let mut reopened = pdfium.load_pdf_from_byte_vec(saved, None).unwrap();
+
+        // Native PDF rendering of `/AP` must produce visible ink.
+        let non_white = {
+            let page = reopened.pages().get(0).unwrap();
+            let bmp = page
+                .render_with_config(
+                    &PdfRenderConfig::new()
+                        .set_fixed_size(595, 842)
+                        .set_clear_color(PdfColor::WHITE)
+                        .render_annotations(true),
+                )
+                .unwrap();
+            bmp.as_rgba_bytes()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[0] < 245 || px[1] < 245 || px[2] < 245)
+                .count()
+        };
+        assert!(non_white > 150, "vector rich-text /AP must paint visible ink: {non_white}");
+
+        // Reloading must preserve the exact Markdown + LaTeX source verbatim.
+        let loaded = extract_and_strip_annotations(&mut reopened);
+        assert_eq!(loaded.pages.get(&0).unwrap(), &anns);
     }
 }

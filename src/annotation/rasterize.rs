@@ -618,54 +618,60 @@ fn draw_single_annotation(
         }
         Shape::Highlight { quads, kind } => {
             let paint = paint_for(stroke_color);
-            for (a, b) in quads {
-                let raw = paths::text_markup_rect_screen(*a, *b, tf);
-                if raw.width < 0.5 || raw.height < 0.5 {
-                    continue;
+            if *kind == TextMarkupKind::Highlight {
+                for (rect, radius) in paths::highlight_quads_screen(quads, tf, unit_px) {
+                    if rect.width < 0.5 || rect.height < 0.5 {
+                        continue;
+                    }
+                    if let Some(path) = rounded_rect_skia_path(rect, radius) {
+                        pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
+                    }
                 }
-                match kind {
-                    TextMarkupKind::Highlight => {
-                        let (rect, radius) = paths::highlight_quad_screen(*a, *b, tf, unit_px);
-                        if let Some(path) = rounded_rect_skia_path(rect, radius) {
-                            pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
-                        }
+            } else {
+                for (a, b) in quads {
+                    let raw = paths::text_markup_rect_screen(*a, *b, tf);
+                    if raw.width < 0.5 || raw.height < 0.5 {
+                        continue;
                     }
-                    TextMarkupKind::Underline | TextMarkupKind::Strikeout => {
-                        let y = if *kind == TextMarkupKind::Underline {
-                            paths::text_underline_y(raw, unit_px, false)
-                        } else {
-                            raw.y + raw.height * 0.52
-                        };
-                        let mut pb = PathBuilder::new();
-                        pb.move_to(raw.x, y);
-                        pb.line_to(raw.x + raw.width, y);
-                        if let Some(path) = pb.finish() {
-                            let skia_stroke = Stroke {
-                                width: (1.35 * unit_px).max(1.0),
-                                line_cap: LineCap::Round,
-                                ..Stroke::default()
+                    match kind {
+                        TextMarkupKind::Highlight => unreachable!(),
+                        TextMarkupKind::Underline | TextMarkupKind::Strikeout => {
+                            let y = if *kind == TextMarkupKind::Underline {
+                                paths::text_underline_y(raw, unit_px, false)
+                            } else {
+                                raw.y + raw.height * 0.52
                             };
-                            pixmap.stroke_path(&path, &paint, &skia_stroke, xform, None);
+                            let mut pb = PathBuilder::new();
+                            pb.move_to(raw.x, y);
+                            pb.line_to(raw.x + raw.width, y);
+                            if let Some(path) = pb.finish() {
+                                let skia_stroke = Stroke {
+                                    width: (1.35 * unit_px).max(1.0),
+                                    line_cap: LineCap::Round,
+                                    ..Stroke::default()
+                                };
+                                pixmap.stroke_path(&path, &paint, &skia_stroke, xform, None);
+                            }
                         }
-                    }
-                    TextMarkupKind::Squiggly => {
-                        let y = paths::text_underline_y(raw, unit_px, true);
-                        if let Some(path) = paths::skia_path(|sink| {
-                            paths::emit_squiggly_line(
-                                sink,
-                                raw.x,
-                                raw.x + raw.width,
-                                y,
-                                unit_px,
-                            );
-                        }) {
-                            let skia_stroke = Stroke {
-                                width: (1.25 * unit_px).max(1.0),
-                                line_cap: LineCap::Round,
-                                line_join: LineJoin::Round,
-                                ..Stroke::default()
-                            };
-                            pixmap.stroke_path(&path, &paint, &skia_stroke, xform, None);
+                        TextMarkupKind::Squiggly => {
+                            let y = paths::text_underline_y(raw, unit_px, true);
+                            if let Some(path) = paths::skia_path(|sink| {
+                                paths::emit_squiggly_line(
+                                    sink,
+                                    raw.x,
+                                    raw.x + raw.width,
+                                    y,
+                                    unit_px,
+                                );
+                            }) {
+                                let skia_stroke = Stroke {
+                                    width: (1.25 * unit_px).max(1.0),
+                                    line_cap: LineCap::Round,
+                                    line_join: LineJoin::Round,
+                                    ..Stroke::default()
+                                };
+                                pixmap.stroke_path(&path, &paint, &skia_stroke, xform, None);
+                            }
                         }
                     }
                 }
@@ -710,9 +716,36 @@ fn draw_single_annotation(
             let font_px = tf.stroke_px(style.font_size).max(1.0);
             let line_h = style.line_height.max(1.0);
             let font = style.font_family.to_iced_font();
+            let is_rich = super::rich_text::has_rich_syntax(content);
             match *kind {
                 TextKind::Point => {
                     let pos = tf.norm_to_screen(*anchor);
+                    if is_rich {
+                        let layout = super::rich_text::layout_rich_text_cached(
+                            content,
+                            super::rich_text::RichLayoutOptions {
+                                font_px,
+                                max_width: f32::INFINITY,
+                                line_height: line_h,
+                                paragraph_spacing: style.paragraph_spacing,
+                                font_family: style.font_family,
+                                allow_bubble_pills: false,
+                            },
+                        );
+                        draw_rich_layout_to_pixmap(
+                            pixmap,
+                            swash_cache,
+                            &layout,
+                            pos,
+                            None,
+                            style.font_family,
+                            super::rich_text::RichPalette::from_ink(stroke_color),
+                            xform,
+                            ox,
+                            oy,
+                        );
+                        return;
+                    }
                     let (paragraphs, _) = layout_text_paragraphs_with_font(
                         content,
                         font_px,
@@ -747,6 +780,33 @@ fn draw_single_annotation(
                         (p1.x - p0.x).abs().max(font_px),
                         (p1.y - p0.y).abs().max(font_px * line_h),
                     );
+                    if is_rich {
+                        let layout = super::rich_text::layout_rich_text_cached(
+                            content,
+                            super::rich_text::RichLayoutOptions {
+                                font_px,
+                                max_width: size.width,
+                                line_height: line_h,
+                                paragraph_spacing: style.paragraph_spacing,
+                                font_family: style.font_family,
+                                allow_bubble_pills: false,
+                            },
+                        );
+                        let clip = Rectangle::new(Point::new(tl.x - ox, tl.y - oy), size);
+                        draw_rich_layout_to_pixmap(
+                            pixmap,
+                            swash_cache,
+                            &layout,
+                            tl,
+                            Some(clip),
+                            style.font_family,
+                            super::rich_text::RichPalette::from_ink(stroke_color),
+                            xform,
+                            ox,
+                            oy,
+                        );
+                        return;
+                    }
                     let (paragraphs, _) = layout_text_paragraphs_with_font(
                         content,
                         font_px,
@@ -834,8 +894,7 @@ fn draw_single_annotation(
             };
             let text_color = Color::from_rgba(0.14, 0.15, 0.17, style.opacity.clamp(0.1, 1.0));
 
-            for &(a, b) in quads {
-                let (rect, radius) = paths::highlight_quad_screen(a, b, tf, unit_px);
+            for (rect, radius) in paths::highlight_quads_screen(quads, tf, unit_px) {
                 if let Some(path) = rounded_rect_skia_path(rect, radius) {
                     pixmap.fill_path(
                         &path,
@@ -937,35 +996,61 @@ fn draw_single_annotation(
             }
 
             if !content.is_empty() {
-                let font = style.font_family.to_iced_font();
-                let (paragraphs, _) = layout_text_paragraphs_with_font(
-                    content,
-                    m.font_px,
-                    text_rect.width,
-                    m.line_height,
-                    style.paragraph_spacing,
-                    style.font_family,
-                );
                 let clip = Rectangle::new(
                     Point::new(text_rect.x - ox, text_rect.y - oy),
                     text_rect.size(),
                 );
-                for para in paragraphs {
-                    if para.text.is_empty() {
-                        continue;
-                    }
-                    draw_text_to_pixmap(
+                if super::rich_text::has_rich_syntax(content) {
+                    let layout = super::rich_text::layout_rich_text_cached(
+                        content,
+                        super::rich_text::RichLayoutOptions {
+                            font_px: m.font_px,
+                            max_width: text_rect.width,
+                            line_height: m.line_height,
+                            paragraph_spacing: style.paragraph_spacing,
+                            font_family: style.font_family,
+                            allow_bubble_pills: false,
+                        },
+                    );
+                    draw_rich_layout_to_pixmap(
                         pixmap,
                         swash_cache,
-                        para.text,
-                        Point::new(text_rect.x - ox, text_rect.y + para.y_offset - oy),
-                        Some(text_rect.width),
+                        &layout,
+                        text_rect.position(),
                         Some(clip),
-                        m.font_px,
-                        m.line_height,
-                        font,
-                        text_color,
+                        style.font_family,
+                        super::rich_text::RichPalette::from_ink(text_color),
+                        xform,
+                        ox,
+                        oy,
                     );
+                } else {
+                    let font = style.font_family.to_iced_font();
+                    let (paragraphs, _) = layout_text_paragraphs_with_font(
+                        content,
+                        m.font_px,
+                        text_rect.width,
+                        m.line_height,
+                        style.paragraph_spacing,
+                        style.font_family,
+                    );
+                    for para in paragraphs {
+                        if para.text.is_empty() {
+                            continue;
+                        }
+                        draw_text_to_pixmap(
+                            pixmap,
+                            swash_cache,
+                            para.text,
+                            Point::new(text_rect.x - ox, text_rect.y + para.y_offset - oy),
+                            Some(text_rect.width),
+                            Some(clip),
+                            m.font_px,
+                            m.line_height,
+                            font,
+                            text_color,
+                        );
+                    }
                 }
             }
         }
@@ -1036,6 +1121,22 @@ fn draw_bubble_to_pixmap(
         pixmap.stroke_path(&main_path, &paint_for(pal.border), &stroke, xform, None);
     }
 
+    if let Some(rich) = &layout.rich {
+        draw_rich_layout_to_pixmap(
+            pixmap,
+            swash_cache,
+            rich,
+            Point::new(render_body.x + m.pad_x, render_body.y + m.pad_y),
+            None,
+            style.font_family,
+            super::rich_text::RichPalette::from_bubble(pal),
+            xform,
+            ox,
+            oy,
+        );
+        return;
+    }
+
     let regular_font = style.font_family.to_iced_font();
     let strong_font = style.font_family.to_iced_strong();
     for item in &layout.items {
@@ -1086,6 +1187,106 @@ fn draw_bubble_to_pixmap(
                     1.2,
                     font,
                     fg,
+                );
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_rich_layout_to_pixmap(
+    pixmap: &mut Pixmap,
+    swash_cache: &mut cosmic_text::SwashCache,
+    layout: &super::rich_text::RichDocLayout,
+    origin: Point,
+    clip: Option<Rectangle>,
+    font_family: super::model::FontChoice,
+    palette: super::rich_text::RichPalette,
+    xform: Transform,
+    ox: f32,
+    oy: f32,
+) {
+    use super::rich_text::RichOp;
+
+    for op in &layout.ops {
+        match op {
+            RichOp::FillRoundedRect { rect, radius, tone } => {
+                let abs = Rectangle::new(
+                    Point::new(origin.x + rect.x, origin.y + rect.y),
+                    rect.size(),
+                );
+                if let Some(path) = rounded_rect_skia_path(abs, *radius) {
+                    pixmap.fill_path(
+                        &path,
+                        &paint_for(palette.color(*tone)),
+                        FillRule::Winding,
+                        xform,
+                        None,
+                    );
+                }
+            }
+            RichOp::Line {
+                from,
+                to,
+                width,
+                tone,
+            } => {
+                let mut pb = PathBuilder::new();
+                pb.move_to(origin.x + from.x, origin.y + from.y);
+                pb.line_to(origin.x + to.x, origin.y + to.y);
+                if let Some(path) = pb.finish() {
+                    let stroke = Stroke {
+                        width: *width,
+                        line_cap: LineCap::Round,
+                        ..Stroke::default()
+                    };
+                    pixmap.stroke_path(&path, &paint_for(palette.color(*tone)), &stroke, xform, None);
+                }
+            }
+            RichOp::Polyline {
+                points,
+                width,
+                tone,
+            } => {
+                if points.len() < 2 {
+                    continue;
+                }
+                let shifted: Vec<Point> = points
+                    .iter()
+                    .map(|p| Point::new(origin.x + p.x, origin.y + p.y))
+                    .collect();
+                if let Some(path) = paths::skia_path(|sink| paths::emit_polyline(sink, &shifted, false))
+                {
+                    let stroke = Stroke {
+                        width: *width,
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        ..Stroke::default()
+                    };
+                    pixmap.stroke_path(&path, &paint_for(palette.color(*tone)), &stroke, xform, None);
+                }
+            }
+            RichOp::Text {
+                text,
+                pos,
+                font_px,
+                style,
+                tone,
+            } => {
+                if text.is_empty() {
+                    continue;
+                }
+                draw_text_to_pixmap(
+                    pixmap,
+                    swash_cache,
+                    text,
+                    Point::new(origin.x + pos.x - ox, origin.y + pos.y - oy),
+                    None,
+                    clip,
+                    *font_px,
+                    1.2,
+                    style.resolve_font(font_family),
+                    palette.color(*tone),
                 );
             }
         }

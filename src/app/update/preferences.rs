@@ -109,6 +109,19 @@ impl App {
         }
     }
 
+    pub(super) fn handle_set_margin_note_expand_mode(
+        &mut self,
+        mode: crate::preferences::MarginNoteExpandMode,
+    ) {
+        if self.hidden.margin_note_expand_mode == mode {
+            return;
+        }
+        self.hidden.margin_note_expand_mode = mode;
+        if !cfg!(test) {
+            let _ = crate::preferences::save_hidden_preferences(self.hidden);
+        }
+    }
+
     pub(super) fn handle_set_tab_bar_mode(&mut self, mode: TabBarMode) {
         if self.hidden.tab_bar_mode == mode {
             return;

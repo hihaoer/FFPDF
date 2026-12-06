@@ -1043,6 +1043,20 @@ pub fn measure_text_px_with_font(
     paragraph_spacing: f32,
     font_family: FontChoice,
 ) -> Size {
+    if super::rich_text::has_rich_syntax(content) {
+        return super::rich_text::layout_rich_text_cached(
+            content,
+            super::rich_text::RichLayoutOptions {
+                font_px,
+                max_width,
+                line_height,
+                paragraph_spacing,
+                font_family,
+                allow_bubble_pills: false,
+            },
+        )
+        .size;
+    }
     layout_text_paragraphs_with_font(
         content,
         font_px,

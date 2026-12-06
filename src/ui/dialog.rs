@@ -501,7 +501,64 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
             .align_y(Center),
         )
         .push(rule(p))
-        .push(highlight_colors_section(app));
+        .push(highlight_colors_section(app))
+        .push(rule(p))
+        .push(
+            row![
+                column![
+                    text(lang.pick("批注自动加宽页面", "Margin note auto-widen")).size(13),
+                    note(
+                        lang.pick(
+                            "默认仅空白页首次加宽右侧，已有元素则直接叠放；也可关闭自动加宽，手动拖出页边再加宽",
+                            "Auto-widen once on pristine pages (never again once elements exist), or never auto-widen until dragged past the edge",
+                        ),
+                        p,
+                    )
+                ]
+                .spacing(4)
+                .width(Fill),
+                container(segment(
+                    vec![
+                        choice(
+                            lang.pick("首次加宽", "First time"),
+                            app.hidden.margin_note_expand_mode
+                                == crate::preferences::MarginNoteExpandMode::FirstTimeAuto,
+                            true,
+                            if app.hidden.margin_note_expand_mode
+                                == crate::preferences::MarginNoteExpandMode::FirstTimeAuto
+                            {
+                                Message::DialogIgnore
+                            } else {
+                                Message::SetMarginNoteExpandMode(
+                                    crate::preferences::MarginNoteExpandMode::FirstTimeAuto,
+                                )
+                            },
+                            p,
+                        ),
+                        choice(
+                            lang.pick("不加宽", "Never"),
+                            app.hidden.margin_note_expand_mode
+                                == crate::preferences::MarginNoteExpandMode::NeverAuto,
+                            true,
+                            if app.hidden.margin_note_expand_mode
+                                == crate::preferences::MarginNoteExpandMode::NeverAuto
+                            {
+                                Message::DialogIgnore
+                            } else {
+                                Message::SetMarginNoteExpandMode(
+                                    crate::preferences::MarginNoteExpandMode::NeverAuto,
+                                )
+                            },
+                            p,
+                        ),
+                    ],
+                    p,
+                ))
+                .width(168)
+            ]
+            .spacing(12)
+            .align_y(Center),
+        );
     if cfg!(windows) && app.chrome_style == theme::ChromeStyle::Windows {
         content = content.push(rule(p)).push(
             row![

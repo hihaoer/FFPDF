@@ -218,7 +218,7 @@ pub fn action_bar(app: &App) -> Option<Element<'_, Message>> {
         .align_y(Center),
     )
     .padding([6, 12])
-    .style(move |_| theme::capsule(palette));
+    .style(move |_| theme::solid_capsule(palette));
 
     Some(
         container(crate::ui::tactile::pop_in(
@@ -524,7 +524,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for CropOverlay {
         let crop = self.crop_screen_rect(origin);
 
         renderer.with_layer(bounds, |renderer| {
-            let scrim = Color::from_rgba(0.0, 0.0, 0.0, 0.45);
+            let scrim = Color::from_rgba(0.0, 0.0, 0.0, 0.56);
             let fill_rect = |renderer: &mut iced::Renderer, r: Rectangle, color: Color| {
                 if r.width > 0.5 && r.height > 0.5 {
                     renderer.fill_quad(

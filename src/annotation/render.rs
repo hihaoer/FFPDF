@@ -524,8 +524,7 @@ fn draw_selection_overlay_local(
         }
         Shape::Highlight { quads, .. } => {
             let unit_px = tf.stroke_px(1.0);
-            for (a, b) in quads {
-                let (rect, radius) = paths::highlight_quad_screen(*a, *b, tf, unit_px);
+            for (rect, radius) in paths::highlight_quads_screen(quads, tf, unit_px) {
                 frame.stroke(&rounded_rect_path(rect, radius), outline_stroke);
             }
         }
@@ -978,58 +977,70 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
             }
         }
         Shape::Highlight { quads, kind } => {
-            for (a, b) in quads {
-                let raw = paths::text_markup_rect_screen(*a, *b, tf);
-                if raw.width < 0.5 || raw.height < 0.5 {
-                    continue;
+            if *kind == TextMarkupKind::Highlight {
+                for (rect, radius) in paths::highlight_quads_screen(quads, tf, unit_px) {
+                    if rect.width < 0.5 || rect.height < 0.5 {
+                        continue;
+                    }
+                    frame.fill(&rounded_rect_path(rect, radius), stroke_color);
                 }
-                match kind {
-                    TextMarkupKind::Highlight => {
-                        let (rect, radius) = paths::highlight_quad_screen(*a, *b, tf, unit_px);
-                        frame.fill(&rounded_rect_path(rect, radius), stroke_color);
+            } else {
+                for (a, b) in quads {
+                    let raw = paths::text_markup_rect_screen(*a, *b, tf);
+                    if raw.width < 0.5 || raw.height < 0.5 {
+                        continue;
                     }
-                    TextMarkupKind::Underline => {
-                        let y = paths::text_underline_y(raw, unit_px, false);
-                        let line_w = (1.35 * unit_px).max(1.0);
-                        frame.stroke(
-                            &Path::line(Point::new(raw.x, y), Point::new(raw.x + raw.width, y)),
-                            Stroke::default()
-                                .with_width(line_w)
-                                .with_color(stroke_color)
-                                .with_line_cap(LineCap::Round),
-                        );
-                    }
-                    TextMarkupKind::Squiggly => {
-                        let y = paths::text_underline_y(raw, unit_px, true);
-                        let line_w = (1.25 * unit_px).max(1.0);
-                        let path = paths::canvas_path(|sink| {
-                            paths::emit_squiggly_line(
-                                sink,
-                                raw.x,
-                                raw.x + raw.width,
-                                y,
-                                unit_px,
+                    match kind {
+                        TextMarkupKind::Highlight => unreachable!(),
+                        TextMarkupKind::Underline => {
+                            let y = paths::text_underline_y(raw, unit_px, false);
+                            let line_w = (1.35 * unit_px).max(1.0);
+                            frame.stroke(
+                                &Path::line(
+                                    Point::new(raw.x, y),
+                                    Point::new(raw.x + raw.width, y),
+                                ),
+                                Stroke::default()
+                                    .with_width(line_w)
+                                    .with_color(stroke_color)
+                                    .with_line_cap(LineCap::Round),
                             );
-                        });
-                        frame.stroke(
-                            &path,
-                            Stroke::default()
-                                .with_width(line_w)
-                                .with_color(stroke_color)
-                                .with_line_cap(LineCap::Round)
-                                .with_line_join(LineJoin::Round),
-                        );
-                    }
-                    TextMarkupKind::Strikeout => {
-                        let y = raw.y + raw.height * 0.52;
-                        let line_w = (1.35 * unit_px).max(1.0);
-                        frame.stroke(
-                            &Path::line(Point::new(raw.x, y), Point::new(raw.x + raw.width, y)),
-                            Stroke::default()
-                                .with_width(line_w)
-                                .with_color(stroke_color)
-                                .with_line_cap(LineCap::Round),
-                        );
+                        }
+                        TextMarkupKind::Squiggly => {
+                            let y = paths::text_underline_y(raw, unit_px, true);
+                            let line_w = (1.25 * unit_px).max(1.0);
+                            let path = paths::canvas_path(|sink| {
+                                paths::emit_squiggly_line(
+                                    sink,
+                                    raw.x,
+                                    raw.x + raw.width,
+                                    y,
+                                    unit_px,
+                                );
+                            });
+                            frame.stroke(
+                                &path,
+                                Stroke::default()
+                                    .with_width(line_w)
+                                    .with_color(stroke_color)
+                                    .with_line_cap(LineCap::Round)
+                                    .with_line_join(LineJoin::Round),
+                            );
+                        }
+                        TextMarkupKind::Strikeout => {
+                            let y = raw.y + raw.height * 0.52;
+                            let line_w = (1.35 * unit_px).max(1.0);
+                            frame.stroke(
+                                &Path::line(
+                                    Point::new(raw.x, y),
+                                    Point::new(raw.x + raw.width, y),
+                                ),
+                                Stroke::default()
+                                    .with_width(line_w)
+                                    .with_color(stroke_color)
+                                    .with_line_cap(LineCap::Round),
+                            );
+                        }
                     }
                 }
             }
@@ -1066,9 +1077,32 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
             let font_px = tf.stroke_px(style.font_size).max(1.0);
             let line_h = style.line_height.max(1.0);
             let font = style.font_family.to_iced_font();
+            let is_rich = super::rich_text::has_rich_syntax(content);
             match *kind {
                 TextKind::Point => {
                     let pos = tf.norm_to_screen(*anchor);
+                    if is_rich {
+                        let layout = super::rich_text::layout_rich_text_cached(
+                            content,
+                            super::rich_text::RichLayoutOptions {
+                                font_px,
+                                max_width: f32::INFINITY,
+                                line_height: line_h,
+                                paragraph_spacing: style.paragraph_spacing,
+                                font_family: style.font_family,
+                                allow_bubble_pills: false,
+                            },
+                        );
+                        draw_rich_layout(
+                            frame,
+                            &layout,
+                            pos,
+                            None,
+                            style.font_family,
+                            super::rich_text::RichPalette::from_ink(stroke_color),
+                        );
+                        return;
+                    }
                     let (paragraphs, _) = super::model::layout_text_paragraphs_with_font(
                         content,
                         font_px,
@@ -1102,6 +1136,28 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
                         (p1.x - p0.x).abs().max(font_px),
                         (p1.y - p0.y).abs().max(font_px * line_h),
                     );
+                    if is_rich {
+                        let layout = super::rich_text::layout_rich_text_cached(
+                            content,
+                            super::rich_text::RichLayoutOptions {
+                                font_px,
+                                max_width: size.width,
+                                line_height: line_h,
+                                paragraph_spacing: style.paragraph_spacing,
+                                font_family: style.font_family,
+                                allow_bubble_pills: false,
+                            },
+                        );
+                        draw_rich_layout(
+                            frame,
+                            &layout,
+                            tl,
+                            Some(size.height),
+                            style.font_family,
+                            super::rich_text::RichPalette::from_ink(stroke_color),
+                        );
+                        return;
+                    }
                     let (paragraphs, _) = super::model::layout_text_paragraphs_with_font(
                         content,
                         font_px,
@@ -1213,8 +1269,7 @@ fn draw_margin_note(
     let text_color = Color::from_rgba(0.14, 0.15, 0.17, style.opacity.clamp(0.1, 1.0));
 
     // 1. Source text highlight quads.
-    for &(a, b) in quads {
-        let (rect, radius) = paths::highlight_quad_screen(a, b, tf, unit_px);
+    for (rect, radius) in paths::highlight_quads_screen(quads, tf, unit_px) {
         frame.fill(&rounded_rect_path(rect, radius), highlight_fill);
     }
 
@@ -1276,35 +1331,153 @@ fn draw_margin_note(
             .with_color(border_color),
     );
 
-    // 4. Wrapped comment text.
+    // 4. Wrapped comment text (supports Markdown + LaTeX).
     if draw_text && !content.is_empty() {
-        let font = style.font_family.to_iced_font();
-        let (paragraphs, _) = super::model::layout_text_paragraphs_with_font(
-            content,
-            m.font_px,
-            text_rect.width,
-            m.line_height,
-            style.paragraph_spacing,
-            style.font_family,
-        );
-        for para in paragraphs {
-            if para.y_offset >= text_rect.height {
-                break;
+        if super::rich_text::has_rich_syntax(content) {
+            let layout = super::rich_text::layout_rich_text_cached(
+                content,
+                super::rich_text::RichLayoutOptions {
+                    font_px: m.font_px,
+                    max_width: text_rect.width,
+                    line_height: m.line_height,
+                    paragraph_spacing: style.paragraph_spacing,
+                    font_family: style.font_family,
+                    allow_bubble_pills: false,
+                },
+            );
+            draw_rich_layout(
+                frame,
+                &layout,
+                text_rect.position(),
+                Some(text_rect.height),
+                style.font_family,
+                super::rich_text::RichPalette::from_ink(text_color),
+            );
+        } else {
+            let font = style.font_family.to_iced_font();
+            let (paragraphs, _) = super::model::layout_text_paragraphs_with_font(
+                content,
+                m.font_px,
+                text_rect.width,
+                m.line_height,
+                style.paragraph_spacing,
+                style.font_family,
+            );
+            for para in paragraphs {
+                if para.y_offset >= text_rect.height {
+                    break;
+                }
+                if para.text.is_empty() {
+                    continue;
+                }
+                frame.fill_text(CanvasText {
+                    content: para.text.to_string(),
+                    position: Point::new(text_rect.x, text_rect.y + para.y_offset),
+                    max_width: text_rect.width,
+                    color: text_color,
+                    size: m.font_px.into(),
+                    line_height: iced::widget::text::LineHeight::Relative(m.line_height),
+                    font,
+                    shaping: iced::widget::text::Shaping::Advanced,
+                    ..CanvasText::default()
+                });
             }
-            if para.text.is_empty() {
-                continue;
+        }
+    }
+}
+
+/// Draws a cached Markdown + LaTeX [`RichDocLayout`] directly onto an `iced::canvas::Frame`.
+pub(super) fn draw_rich_layout(
+    frame: &mut Frame,
+    layout: &super::rich_text::RichDocLayout,
+    origin: Point,
+    clip_height: Option<f32>,
+    font_family: super::model::FontChoice,
+    palette: super::rich_text::RichPalette,
+) {
+    use super::rich_text::RichOp;
+    let max_y = clip_height.map(|h| origin.y + h);
+
+    for op in &layout.ops {
+        match op {
+            RichOp::FillRoundedRect { rect, radius, tone } => {
+                let y = origin.y + rect.y;
+                if max_y.is_some_and(|my| y >= my) {
+                    continue;
+                }
+                let abs = Rectangle::new(Point::new(origin.x + rect.x, y), rect.size());
+                frame.fill(&rounded_rect_path(abs, *radius), palette.color(*tone));
             }
-            frame.fill_text(CanvasText {
-                content: para.text.to_string(),
-                position: Point::new(text_rect.x, text_rect.y + para.y_offset),
-                max_width: text_rect.width,
-                color: text_color,
-                size: m.font_px.into(),
-                line_height: iced::widget::text::LineHeight::Relative(m.line_height),
-                font,
-                shaping: iced::widget::text::Shaping::Advanced,
-                ..CanvasText::default()
-            });
+            RichOp::Line {
+                from,
+                to,
+                width,
+                tone,
+            } => {
+                let y0 = origin.y + from.y;
+                let y1 = origin.y + to.y;
+                if max_y.is_some_and(|my| y0.min(y1) >= my) {
+                    continue;
+                }
+                frame.stroke(
+                    &Path::line(
+                        Point::new(origin.x + from.x, y0),
+                        Point::new(origin.x + to.x, y1),
+                    ),
+                    Stroke::default()
+                        .with_width(*width)
+                        .with_color(palette.color(*tone))
+                        .with_line_cap(LineCap::Round),
+                );
+            }
+            RichOp::Polyline {
+                points,
+                width,
+                tone,
+            } => {
+                if points.len() < 2 {
+                    continue;
+                }
+                let shifted: Vec<Point> = points
+                    .iter()
+                    .map(|p| Point::new(origin.x + p.x, origin.y + p.y))
+                    .collect();
+                if max_y.is_some_and(|my| shifted.iter().all(|p| p.y >= my)) {
+                    continue;
+                }
+                let path = paths::canvas_path(|sink| paths::emit_polyline(sink, &shifted, false));
+                frame.stroke(
+                    &path,
+                    Stroke::default()
+                        .with_width(*width)
+                        .with_color(palette.color(*tone))
+                        .with_line_cap(LineCap::Round)
+                        .with_line_join(LineJoin::Round),
+                );
+            }
+            RichOp::Text {
+                text,
+                pos,
+                font_px,
+                style,
+                tone,
+            } => {
+                let y = origin.y + pos.y;
+                if text.is_empty() || max_y.is_some_and(|my| y >= my) {
+                    continue;
+                }
+                frame.fill_text(CanvasText {
+                    content: text.clone(),
+                    position: Point::new(origin.x + pos.x, y),
+                    max_width: f32::INFINITY,
+                    color: palette.color(*tone),
+                    size: (*font_px).into(),
+                    line_height: iced::widget::text::LineHeight::Relative(1.2),
+                    font: style.resolve_font(font_family),
+                    shaping: iced::widget::text::Shaping::Advanced,
+                    ..CanvasText::default()
+                });
+            }
         }
     }
 }

@@ -128,8 +128,22 @@ pub struct HiddenPreferences {
     /// When `true`, the first margin note automatically widens every page in the document
     /// instead of only the annotated page (default `false`: current page only).
     pub margin_note_expand_all: bool,
+    /// Whether adding a margin note auto-widens a pristine page once or never auto-widens.
+    pub margin_note_expand_mode: MarginNoteExpandMode,
     /// Multi-PDF top tab bar display mode (default: `TabBarMode::DropdownLimit`).
     pub tab_bar_mode: TabBarMode,
+}
+
+/// Strategy for widening the page when adding a new margin note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MarginNoteExpandMode {
+    /// Widen the right margin once on a pristine page with no existing right-side
+    /// margin or elements; thereafter place directly on the right without widening again.
+    #[default]
+    FirstTimeAuto,
+    /// Never auto-widen when adding a margin note; overlay directly on the right side
+    /// and widen only when the user drags a box past the page edge or uses Page Expand.
+    NeverAuto,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

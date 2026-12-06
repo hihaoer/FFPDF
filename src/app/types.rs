@@ -430,6 +430,7 @@ pub enum Message {
     SetWheelBehavior(WheelBehavior),
     SetAccentStyle(AccentStyle),
     SetMarginNoteExpandAll(bool),
+    SetMarginNoteExpandMode(crate::preferences::MarginNoteExpandMode),
     SetTabBarMode(TabBarMode),
     TabOverflowHover(bool),
     TabOverflowToggle,

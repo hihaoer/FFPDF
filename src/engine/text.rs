@@ -524,6 +524,7 @@ impl PageText {
             }
         }
 
+        deoverlap_line_rects(&mut rects);
         rects
     }
 
@@ -535,6 +536,62 @@ impl PageText {
             .iter()
             .map(|glyph| glyph.ch)
             .collect()
+    }
+}
+
+/// Trims vertical overlaps between horizontally overlapping adjacent text-line
+/// boxes (caused by PDFium's `loose_bounds()` extending past tight leading) and
+/// keeps a crisp micro-gap so multi-line selection and highlights never stack.
+fn deoverlap_line_rects(rects: &mut [Rect]) {
+    const MIN_GAP_PT: f32 = 0.75;
+    if rects.len() < 2 {
+        return;
+    }
+
+    // Order indices top-to-bottom without disturbing logical reading order of `rects`.
+    let mut order: Vec<usize> = (0..rects.len()).collect();
+    order.sort_by(|&a, &b| {
+        rects[a]
+            .y0
+            .total_cmp(&rects[b].y0)
+            .then_with(|| rects[a].x0.total_cmp(&rects[b].x0))
+    });
+
+    for idx_i in 0..order.len() {
+        let i = order[idx_i];
+        for &j in &order[idx_i + 1..] {
+            // Stop once rows are well below row `i`.
+            if rects[j].y0 > rects[i].y1 + MIN_GAP_PT {
+                break;
+            }
+            // Skip side-by-side fragments on the same visual line.
+            let same_row = (rects[j].y0 - rects[i].y0).abs()
+                < rects[i].height().min(rects[j].height()) * 0.45;
+            if same_row {
+                continue;
+            }
+            // Only trim pairs that overlap horizontally.
+            let horiz_overlap = rects[i].x0.max(rects[j].x0) < rects[i].x1.min(rects[j].x1);
+            if !horiz_overlap {
+                continue;
+            }
+            if rects[i].y1 + MIN_GAP_PT > rects[j].y0 {
+                let mid = (rects[i].y1 + rects[j].y0) * 0.5;
+                let half_gap = MIN_GAP_PT * 0.5;
+                let min_h_i = (rects[i].height() * 0.45).max(1.0);
+                let min_h_j = (rects[j].height() * 0.45).max(1.0);
+                let new_i_y1 = (mid - half_gap).max(rects[i].y0 + min_h_i);
+                let new_j_y0 = (mid + half_gap).min(rects[j].y1 - min_h_j);
+                if new_i_y1 <= new_j_y0 {
+                    rects[i].y1 = new_i_y1;
+                    rects[j].y0 = new_j_y0;
+                } else {
+                    let split = (new_i_y1 + new_j_y0) * 0.5;
+                    rects[i].y1 = split;
+                    rects[j].y0 = split;
+                }
+            }
+        }
     }
 }
 

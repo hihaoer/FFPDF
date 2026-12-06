@@ -830,8 +830,9 @@ impl AnnotationState {
     }
 
     /// Opens an inline Word-style margin callout note anchored to `quads`, placing
-    /// the card inside `[margin_x0_norm, margin_x1_norm]` while automatically avoiding
-    /// vertical overlap with existing margin notes on the same page.
+    /// the card directly on the right slot `[margin_x0_norm, margin_x1_norm]` aligned
+    /// with the selected text's top row (allowing overlap with existing right-side
+    /// elements so the user can reposition freely without unexpected jumps).
     pub fn begin_margin_note(
         &mut self,
         source: PageSourceId,
@@ -853,12 +854,11 @@ impl AnnotationState {
         let mut style = AnnotationStyle::default_margin_note();
         style.font_family = self.style_for(ToolId::Bubble).font_family;
         let margin_w = (margin_x1_norm - margin_x0_norm).max(0.12);
-        let box_x0 = margin_x0_norm + margin_w * 0.08;
-        let box_x1 = (margin_x1_norm - margin_w * 0.06).max(box_x0 + 0.08);
+        let box_x0 = margin_x0_norm + margin_w * 0.06;
+        let box_x1 = (margin_x1_norm - margin_w * 0.04).max(box_x0 + 0.08);
 
         let page_h_pt = paper.page_points.height.max(100.0);
         let card_h = (64.0 / page_h_pt).clamp(0.055, 0.16);
-        let gap = (10.0 / page_h_pt).clamp(0.008, 0.025);
 
         let first_top_y = quads
             .first()
@@ -866,30 +866,7 @@ impl AnnotationState {
             .unwrap_or(view.crop.y0 + 0.05);
         let min_y = view.crop.y0 + 0.015;
         let max_y = (view.crop.y1 - card_h - 0.015).max(min_y);
-        let mut y0 = first_top_y.clamp(min_y, max_y);
-
-        // Collect existing margin notes on this page to push downward past any overlap.
-        let mut occupied: Vec<(f32, f32)> = self
-            .annotations
-            .get(&source)
-            .into_iter()
-            .flatten()
-            .filter_map(|ann| match &ann.shape {
-                Shape::MarginNote { .. } => {
-                    let b = ann.visual_bounds(paper, paper.page_points);
-                    Some((b.y0, b.y1))
-                }
-                _ => None,
-            })
-            .collect();
-        occupied.sort_by(|a, b| a.0.total_cmp(&b.0));
-
-        for (oy0, oy1) in occupied {
-            if y0 < oy1 + gap && (y0 + card_h) > oy0 - gap {
-                y0 = oy1 + gap;
-            }
-        }
-        y0 = y0.clamp(min_y, max_y);
+        let y0 = first_top_y.clamp(min_y, max_y);
 
         let box_a = NormPoint::new(box_x0, y0);
         let box_b = NormPoint::new(box_x1, y0 + card_h);
