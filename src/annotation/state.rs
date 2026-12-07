@@ -1184,8 +1184,12 @@ impl AnnotationState {
     }
 
     /// Adds line-aligned text markup annotations (`Highlight`, `Underline`,
-    /// `Squiggly`, or `Strikeout`) from a PDF text selection, recording a single
-    /// undo step and leaving the newly added markup selected.
+    /// `Squiggly`, `Strikeout`, or `TextColor`) from a PDF text selection,
+    /// recording a single undo step and leaving the newly added markup selected.
+    ///
+    /// When `kind == TextMarkupKind::TextColor`, any overlapping existing
+    /// `TextColor` annotations are replaced in the same undo batch so colors
+    /// never stack and muddle via double Screen blending.
     pub fn add_text_markup(
         &mut self,
         pages: Vec<(PageSourceId, Vec<(NormPoint, NormPoint)>)>,
@@ -1212,6 +1216,13 @@ impl AnnotationState {
             ..AnnotationStyle::default_highlight()
         };
         let mut commands = Vec::with_capacity(non_empty.len());
+        if kind == TextMarkupKind::TextColor {
+            self.collect_overlapping_removals(
+                &non_empty,
+                |k| k == TextMarkupKind::TextColor,
+                &mut commands,
+            );
+        }
         let mut last_added = None;
         for (source, quads) in non_empty {
             let id = self.allocate_id();
@@ -1238,29 +1249,29 @@ impl AnnotationState {
         true
     }
 
-    /// Returns `true` if any existing text markup annotation overlaps `pages`.
-    pub fn has_overlapping_text_markup(
+    fn has_overlapping_markup_matching(
         &self,
         pages: &[(PageSourceId, Vec<(NormPoint, NormPoint)>)],
+        predicate: impl Fn(TextMarkupKind) -> bool,
     ) -> bool {
         pages.iter().any(|(source, sel_quads)| {
             self.annotations.get(source).is_some_and(|list| {
                 list.iter().any(|ann| match &ann.shape {
-                    Shape::Highlight { quads, .. } => quads_overlap(quads, sel_quads),
+                    Shape::Highlight { quads, kind } if predicate(*kind) => {
+                        quads_overlap(quads, sel_quads)
+                    }
                     _ => false,
                 })
             })
         })
     }
 
-    /// Removes all text markup annotations overlapping `pages` as one undo step.
-    pub fn remove_overlapping_text_markup(
+    fn collect_overlapping_removals(
         &mut self,
         pages: &[(PageSourceId, Vec<(NormPoint, NormPoint)>)],
-    ) -> bool {
-        self.history.break_coalesce();
-        self.cancel_drag();
-        let mut commands = Vec::new();
+        predicate: impl Fn(TextMarkupKind) -> bool,
+        commands: &mut Vec<AnnotationCommand>,
+    ) {
         for (source, sel_quads) in pages {
             let Some(list) = self.annotations.get_mut(source) else {
                 continue;
@@ -1269,7 +1280,11 @@ impl AnnotationState {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, ann)| match &ann.shape {
-                    Shape::Highlight { quads, .. } if quads_overlap(quads, sel_quads) => Some(i),
+                    Shape::Highlight { quads, kind }
+                        if predicate(*kind) && quads_overlap(quads, sel_quads) =>
+                    {
+                        Some(i)
+                    }
                     _ => None,
                 })
                 .collect();
@@ -1285,6 +1300,49 @@ impl AnnotationState {
                 });
             }
         }
+    }
+
+    /// Returns `true` if any existing highlight/line markup annotation overlaps `pages`.
+    pub fn has_overlapping_text_markup(
+        &self,
+        pages: &[(PageSourceId, Vec<(NormPoint, NormPoint)>)],
+    ) -> bool {
+        self.has_overlapping_markup_matching(pages, |k| k != TextMarkupKind::TextColor)
+    }
+
+    /// Returns `true` if any existing text-color annotation overlaps `pages`.
+    pub fn has_overlapping_text_color(
+        &self,
+        pages: &[(PageSourceId, Vec<(NormPoint, NormPoint)>)],
+    ) -> bool {
+        self.has_overlapping_markup_matching(pages, |k| k == TextMarkupKind::TextColor)
+    }
+
+    /// Removes all highlight/line markup annotations overlapping `pages` as one undo step.
+    pub fn remove_overlapping_text_markup(
+        &mut self,
+        pages: &[(PageSourceId, Vec<(NormPoint, NormPoint)>)],
+    ) -> bool {
+        self.remove_overlapping_matching(pages, |k| k != TextMarkupKind::TextColor)
+    }
+
+    /// Removes all text-color annotations overlapping `pages` as one undo step.
+    pub fn remove_overlapping_text_color(
+        &mut self,
+        pages: &[(PageSourceId, Vec<(NormPoint, NormPoint)>)],
+    ) -> bool {
+        self.remove_overlapping_matching(pages, |k| k == TextMarkupKind::TextColor)
+    }
+
+    fn remove_overlapping_matching(
+        &mut self,
+        pages: &[(PageSourceId, Vec<(NormPoint, NormPoint)>)],
+        predicate: impl Fn(TextMarkupKind) -> bool,
+    ) -> bool {
+        self.history.break_coalesce();
+        self.cancel_drag();
+        let mut commands = Vec::new();
+        self.collect_overlapping_removals(pages, predicate, &mut commands);
         if commands.is_empty() {
             return false;
         }
@@ -1818,11 +1876,8 @@ impl AnnotationState {
                     ColorTarget::Stroke => {
                         self.mutate_active_style(Some(CoalesceKind::Color), |st| st.color = rgba)
                     }
-                    ColorTarget::Fill => {
-                        self.mutate_active_style(Some(CoalesceKind::Color), |st| {
-                            st.fill_color = rgba
-                        })
-                    }
+                    ColorTarget::Fill => self
+                        .mutate_active_style(Some(CoalesceKind::Color), |st| st.fill_color = rgba),
                 };
             }
             AnnotationMessage::CustomHexInput { target, hex } => {
@@ -1914,8 +1969,7 @@ impl AnnotationState {
                     .mutate_active_style(Some(CoalesceKind::FontSize), |s| s.font_size = clamped);
             }
             AnnotationMessage::SetFontFamily(family) => {
-                effect.recorded_edit =
-                    self.mutate_active_style(None, |s| s.font_family = family);
+                effect.recorded_edit = self.mutate_active_style(None, |s| s.font_family = family);
             }
             AnnotationMessage::DeleteSelected => {
                 effect.recorded_edit = self.delete_selected();

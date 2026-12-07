@@ -208,15 +208,19 @@ impl<'p> Session<'_, 'p> {
         let needs_lopdf =
             annotations.as_ref().is_some_and(|s| s.has_any_payload()) || self.outline_dirty;
         if needs_lopdf {
-            let final_bytes = self
-                .serialize_with_annotations_and_outlines(annotations.as_ref(), self.outline_dirty)?;
+            let final_bytes = self.serialize_with_annotations_and_outlines(
+                annotations.as_ref(),
+                self.outline_dirty,
+            )?;
             if same_file(&dest, &self.info.path) {
                 let temp = stage_save_bytes(&final_bytes, &dest)?;
                 self.replace_document(&temp, &dest)?;
             } else {
-                atomic_write(&dest, &final_bytes).map_err(|error| match crate::i18n::current() {
-                    crate::i18n::Language::Zh => format!("无法写入 PDF：{error}"),
-                    crate::i18n::Language::En => format!("Could not write PDF: {error}"),
+                atomic_write(&dest, &final_bytes).map_err(|error| {
+                    match crate::i18n::current() {
+                        crate::i18n::Language::Zh => format!("无法写入 PDF：{error}"),
+                        crate::i18n::Language::En => format!("Could not write PDF: {error}"),
+                    }
                 })?;
             }
         } else if same_file(&dest, &self.info.path) {

@@ -433,20 +433,14 @@ fn is_horizontal_rule(trimmed: &str) -> bool {
 }
 
 fn parse_ordered_list_prefix(trimmed: &str) -> Option<(String, &str)> {
-    let digits = trimmed
-        .bytes()
-        .take_while(|b| b.is_ascii_digit())
-        .count();
+    let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
     if digits == 0 || digits > 4 {
         return None;
     }
     if trimmed.as_bytes().get(digits) == Some(&b'.')
         && trimmed.as_bytes().get(digits + 1) == Some(&b' ')
     {
-        Some((
-            format!("{}.", &trimmed[..digits]),
-            &trimmed[digits + 2..],
-        ))
+        Some((format!("{}.", &trimmed[..digits]), &trimmed[digits + 2..]))
     } else {
         None
     }
@@ -760,10 +754,7 @@ fn parse_inline_inner(
                 && rel_end > 0
             {
                 let inner = &input[i + 1..i + 1 + rel_end];
-                if !inner.starts_with(' ')
-                    && !inner.ends_with(' ')
-                    && !inner.starts_with('*')
-                {
+                if !inner.starts_with(' ') && !inner.ends_with(' ') && !inner.starts_with('*') {
                     push_text_seg(out, &input[text_start..i], style, strike);
                     parse_inline_inner(
                         inner,
@@ -1043,7 +1034,8 @@ impl<'a> MathParser<'a> {
             }
             inner
         } else {
-            self.parse_atom().unwrap_or_else(|| MathNode::Group(Vec::new()))
+            self.parse_atom()
+                .unwrap_or_else(|| MathNode::Group(Vec::new()))
         }
     }
 
@@ -1734,14 +1726,13 @@ impl MathBox {
                     style: *style,
                     tone: *tone,
                 }),
-                RichOp::FillRoundedRect { rect, radius, tone } => out.push(RichOp::FillRoundedRect {
-                    rect: Rectangle::new(
-                        Point::new(rect.x + dx, rect.y + dy),
-                        rect.size(),
-                    ),
-                    radius: *radius,
-                    tone: *tone,
-                }),
+                RichOp::FillRoundedRect { rect, radius, tone } => {
+                    out.push(RichOp::FillRoundedRect {
+                        rect: Rectangle::new(Point::new(rect.x + dx, rect.y + dy), rect.size()),
+                        radius: *radius,
+                        tone: *tone,
+                    })
+                }
                 RichOp::Line {
                     from,
                     to,
@@ -1758,7 +1749,10 @@ impl MathBox {
                     width,
                     tone,
                 } => out.push(RichOp::Polyline {
-                    points: points.iter().map(|p| Point::new(p.x + dx, p.y + dy)).collect(),
+                    points: points
+                        .iter()
+                        .map(|p| Point::new(p.x + dx, p.y + dy))
+                        .collect(),
                     width: *width,
                     tone: *tone,
                 }),
@@ -1767,12 +1761,7 @@ impl MathBox {
     }
 }
 
-fn layout_latex_math(
-    src: &str,
-    font_px: f32,
-    display: bool,
-    font_family: FontChoice,
-) -> MathBox {
+fn layout_latex_math(src: &str, font_px: f32, display: bool, font_family: FontChoice) -> MathBox {
     let mut parser = MathParser::new(src);
     let ast = parser.parse_sequence(false, None);
     layout_math_node(&ast, font_px, display, font_family, 0)
@@ -2108,7 +2097,10 @@ fn layout_math_node(
                     let y = top - font_px * 0.06;
                     let r = (rule_w * 0.95).max(1.0);
                     ops.push(RichOp::FillRoundedRect {
-                        rect: Rectangle::new(Point::new(w * 0.5 - r, y - r), Size::new(r * 2.0, r * 2.0)),
+                        rect: Rectangle::new(
+                            Point::new(w * 0.5 - r, y - r),
+                            Size::new(r * 2.0, r * 2.0),
+                        ),
                         radius: r,
                         tone: RichTone::Primary,
                     });
@@ -2120,7 +2112,10 @@ fn layout_math_node(
                     let dx = (font_px * 0.15).max(r * 2.2);
                     for cx in [w * 0.5 - dx * 0.5, w * 0.5 + dx * 0.5] {
                         ops.push(RichOp::FillRoundedRect {
-                            rect: Rectangle::new(Point::new(cx - r, y - r), Size::new(r * 2.0, r * 2.0)),
+                            rect: Rectangle::new(
+                                Point::new(cx - r, y - r),
+                                Size::new(r * 2.0, r * 2.0),
+                            ),
                             radius: r,
                             tone: RichTone::Primary,
                         });
@@ -2173,14 +2168,8 @@ fn layout_math_node(
             let mut row_heights = Vec::with_capacity(laid_rows.len());
             let mut total_h = 0.0_f32;
             for (r_idx, row) in laid_rows.iter().enumerate() {
-                let asc = row
-                    .iter()
-                    .map(|b| b.ascent)
-                    .fold(cell_px * 0.75, f32::max);
-                let desc = row
-                    .iter()
-                    .map(|b| b.descent)
-                    .fold(cell_px * 0.25, f32::max);
+                let asc = row.iter().map(|b| b.ascent).fold(cell_px * 0.75, f32::max);
+                let desc = row.iter().map(|b| b.descent).fold(cell_px * 0.25, f32::max);
                 row_heights.push((asc, desc));
                 total_h += asc + desc;
                 if r_idx + 1 < laid_rows.len() {
@@ -2188,8 +2177,8 @@ fn layout_math_node(
                 }
             }
 
-            let total_w: f32 = col_widths.iter().sum::<f32>()
-                + col_gap * col_count.saturating_sub(1) as f32;
+            let total_w: f32 =
+                col_widths.iter().sum::<f32>() + col_gap * col_count.saturating_sub(1) as f32;
             let top_y = -axis - total_h * 0.5;
             let mut ops = Vec::new();
             let mut y = top_y;
@@ -2249,14 +2238,34 @@ fn wrap_with_delimiters(
     let mut x = 0.0_f32;
 
     if left != '.' {
-        let w = emit_delimiter(&mut ops, left, x, top_y, bot_y, font_px, rule_w, tall, font_family);
+        let w = emit_delimiter(
+            &mut ops,
+            left,
+            x,
+            top_y,
+            bot_y,
+            font_px,
+            rule_w,
+            tall,
+            font_family,
+        );
         x += w + pad;
     }
     inner.shift_into(x, 0.0, &mut ops);
     x += inner.width;
     if right != '.' {
         x += pad;
-        let w = emit_delimiter(&mut ops, right, x, top_y, bot_y, font_px, rule_w, tall, font_family);
+        let w = emit_delimiter(
+            &mut ops,
+            right,
+            x,
+            top_y,
+            bot_y,
+            font_px,
+            rule_w,
+            tall,
+            font_family,
+        );
         x += w;
     }
 
@@ -2466,8 +2475,7 @@ fn split_wrappable_pieces(text: &str) -> Vec<&str> {
     let mut in_word = false;
 
     for (idx, ch) in text.char_indices() {
-        let is_ascii_word =
-            ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | ':' | '/');
+        let is_ascii_word = ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | ':' | '/');
         if ch.is_whitespace() {
             if in_word && start < idx {
                 pieces.push(&text[start..idx]);
@@ -2676,10 +2684,7 @@ fn layout_inline_flow(
     let extra_leading = (font_px * (line_height - 1.18)).max(font_px * 0.14);
 
     for (line_idx, line) in lines.into_iter().enumerate() {
-        let line_asc = line
-            .iter()
-            .map(|a| a.ascent)
-            .fold(font_px * 0.86, f32::max);
+        let line_asc = line.iter().map(|a| a.ascent).fold(font_px * 0.86, f32::max);
         let line_desc = line
             .iter()
             .map(|a| a.descent)
@@ -2728,10 +2733,7 @@ fn layout_inline_flow(
                 } => {
                     let pos = Point::new(x, baseline - run_px * 0.86);
                     let can_merge = coalesced_text.as_ref().is_some_and(|p| {
-                        (p.2 - run_px).abs() < 0.05
-                            && p.3 == style
-                            && p.4 == tone
-                            && p.5 == strike
+                        (p.2 - run_px).abs() < 0.05 && p.3 == style && p.4 == tone && p.5 == strike
                     });
                     if can_merge {
                         let p = coalesced_text.as_mut().unwrap();
@@ -2868,7 +2870,8 @@ fn compute_rich_layout(content: &str, opts: RichLayoutOptions) -> RichDocLayout 
                     ..Default::default()
                 };
                 let segs = parse_inline(text, base_style, opts.allow_bubble_pills);
-                let atoms = build_inline_atoms(segs, h_px, RichTone::Primary, opts.font_family, wrap);
+                let atoms =
+                    build_inline_atoms(segs, h_px, RichTone::Primary, opts.font_family, wrap);
                 let (w, h) = layout_inline_flow(atoms, 0.0, y, max_w, h_px, 1.32, &mut ops);
                 used_w = used_w.max(w);
                 y += h + font_px * 0.18;
@@ -2891,7 +2894,10 @@ fn compute_rich_layout(content: &str, opts: RichLayoutOptions) -> RichDocLayout 
                 let marker_x = (indent - marker_w - font_px * 0.30).max(0.0);
                 ops.push(RichOp::Text {
                     text: marker,
-                    pos: Point::new(marker_x, y + (font_px * (line_h - 1.18)).max(font_px * 0.14) * 0.35),
+                    pos: Point::new(
+                        marker_x,
+                        y + (font_px * (line_h - 1.18)).max(font_px * 0.14) * 0.35,
+                    ),
                     font_px,
                     style: marker_style,
                     tone: RichTone::Muted,
@@ -2932,13 +2938,7 @@ fn compute_rich_layout(content: &str, opts: RichLayoutOptions) -> RichDocLayout 
                             wrap,
                         );
                         let (w, h) = layout_inline_flow(
-                            atoms,
-                            indent,
-                            y,
-                            inner_max,
-                            font_px,
-                            line_h,
-                            &mut ops,
+                            atoms, indent, y, inner_max, font_px, line_h, &mut ops,
                         );
                         used_w = used_w.max(indent + w);
                         y += h;
@@ -2946,7 +2946,10 @@ fn compute_rich_layout(content: &str, opts: RichLayoutOptions) -> RichDocLayout 
                 }
                 let q_h = (y - start_y).max(line_px);
                 ops.push(RichOp::FillRoundedRect {
-                    rect: Rectangle::new(Point::new(0.0, start_y + 1.5), Size::new(bar_w, (q_h - 3.0).max(4.0))),
+                    rect: Rectangle::new(
+                        Point::new(0.0, start_y + 1.5),
+                        Size::new(bar_w, (q_h - 3.0).max(4.0)),
+                    ),
                     radius: bar_w * 0.5,
                     tone: RichTone::Rule,
                 });
@@ -3088,16 +3091,25 @@ mod tests {
         );
         assert!(layout.size.width > 40.0 && layout.size.height > 40.0);
         // Must emit fraction horizontal bar (`Line`) and square-root radical + delimiters (`Polyline`).
-        assert!(layout.ops.iter().any(|op| matches!(op, RichOp::Line { .. })));
-        assert!(layout
-            .ops
-            .iter()
-            .any(|op| matches!(op, RichOp::Polyline { .. })));
+        assert!(
+            layout
+                .ops
+                .iter()
+                .any(|op| matches!(op, RichOp::Line { .. }))
+        );
+        assert!(
+            layout
+                .ops
+                .iter()
+                .any(|op| matches!(op, RichOp::Polyline { .. }))
+        );
         // Must resolve `\pm` into Unicode `±`.
-        assert!(layout
-            .ops
-            .iter()
-            .any(|op| matches!(op, RichOp::Text { text, .. } if text.contains('±'))));
+        assert!(
+            layout
+                .ops
+                .iter()
+                .any(|op| matches!(op, RichOp::Text { text, .. } if text.contains('±')))
+        );
     }
 
     #[test]
@@ -3115,30 +3127,43 @@ mod tests {
             },
         );
         assert!(layout.size.height > 100.0);
-        assert!(layout
-            .ops
-            .iter()
-            .any(|op| matches!(op, RichOp::Text { style, .. } if style.bold)));
-        assert!(layout
-            .ops
-            .iter()
-            .any(|op| matches!(op, RichOp::Text { style, .. } if style.mono)));
-        assert!(layout
-            .ops
-            .iter()
-            .any(|op| matches!(op, RichOp::FillRoundedRect { tone: RichTone::CodeBg, .. })));
-        assert!(layout
-            .ops
-            .iter()
-            .any(|op| matches!(op, RichOp::Text { text, .. } if text.contains('∑'))));
-        assert!(layout
-            .ops
-            .iter()
-            .any(|op| matches!(op, RichOp::Text { text, .. } if text.contains('α'))));
-        assert!(layout
-            .ops
-            .iter()
-            .any(|op| matches!(op, RichOp::Text { text, .. } if text.contains('≤'))));
+        assert!(
+            layout
+                .ops
+                .iter()
+                .any(|op| matches!(op, RichOp::Text { style, .. } if style.bold))
+        );
+        assert!(
+            layout
+                .ops
+                .iter()
+                .any(|op| matches!(op, RichOp::Text { style, .. } if style.mono))
+        );
+        assert!(layout.ops.iter().any(|op| matches!(
+            op,
+            RichOp::FillRoundedRect {
+                tone: RichTone::CodeBg,
+                ..
+            }
+        )));
+        assert!(
+            layout
+                .ops
+                .iter()
+                .any(|op| matches!(op, RichOp::Text { text, .. } if text.contains('∑')))
+        );
+        assert!(
+            layout
+                .ops
+                .iter()
+                .any(|op| matches!(op, RichOp::Text { text, .. } if text.contains('α')))
+        );
+        assert!(
+            layout
+                .ops
+                .iter()
+                .any(|op| matches!(op, RichOp::Text { text, .. } if text.contains('≤')))
+        );
     }
 
     #[test]

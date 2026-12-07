@@ -21,7 +21,9 @@ use resvg::tiny_skia::{
     StrokeDash, Transform,
 };
 
-use super::bubble::{BubbleMetrics, BubblePalette, BubbleTail, LaidOutItem, layout_bubble_with_font};
+use super::bubble::{
+    BubbleMetrics, BubblePalette, BubbleTail, LaidOutItem, layout_bubble_with_font,
+};
 use super::geometry::{PaperFrame, VisPoint};
 use super::model::{
     Annotation, RectBorderStyle, Shape, StrokePattern, TextKind, TextMarkupKind,
@@ -94,6 +96,58 @@ pub fn composite_annotations_onto_rgb(
         Rectangle::new(Point::ORIGIN, Size::new(w as f32, h as f32)),
         page_points,
     );
+    // First apply Screen optical blending directly onto the base page RgbImage for
+    // `Shape::InternalLink` and `TextMarkupKind::TextColor` so white paper stays
+    // untouched and dark text takes on the chosen color before translucent highlights
+    // or shapes are composited over it.
+    let screen_u8 = |base: u8, blend: u8, op_u8: u8| -> u8 {
+        let screened =
+            255 - (((255 - u32::from(base)) * (255 - u32::from(blend)) + 127) / 255) as u8;
+        if op_u8 == 255 {
+            screened
+        } else {
+            let b = u32::from(base);
+            let s = u32::from(screened);
+            (b + ((s - b) * u32::from(op_u8) + 127) / 255) as u8
+        }
+    };
+    let img_w = w as usize;
+    let img_h = h as usize;
+    let raw_dst = image.as_mut();
+    for ann in annotations {
+        let quads = match &ann.shape {
+            Shape::InternalLink { quads, .. }
+            | Shape::Highlight {
+                quads,
+                kind: TextMarkupKind::TextColor,
+            } => quads,
+            _ => continue,
+        };
+        let cr = (ann.style.color[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let cg = (ann.style.color[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let cb = (ann.style.color[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let op_u8 = (ann.style.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        for (a, b) in quads {
+            let r = paths::text_markup_rect_screen(*a, *b, tf);
+            if r.width < 0.5 || r.height < 0.5 {
+                continue;
+            }
+            let x0 = (r.x.floor().max(0.0) as usize).min(img_w);
+            let y0 = (r.y.floor().max(0.0) as usize).min(img_h);
+            let x1 = ((r.x + r.width).ceil().max(0.0) as usize).min(img_w);
+            let y1 = ((r.y + r.height).ceil().max(0.0) as usize).min(img_h);
+            for y in y0..y1 {
+                let row_off = y * img_w * 3;
+                for x in x0..x1 {
+                    let idx = row_off + x * 3;
+                    raw_dst[idx] = screen_u8(raw_dst[idx], cr, op_u8);
+                    raw_dst[idx + 1] = screen_u8(raw_dst[idx + 1], cg, op_u8);
+                    raw_dst[idx + 2] = screen_u8(raw_dst[idx + 2], cb, op_u8);
+                }
+            }
+        }
+    }
+
     draw_annotations_onto_pixmap(&mut pixmap, annotations, tf, page_points, 0.0, 0.0);
 
     // Blend premultiplied tiny-skia RGBA onto straight RgbImage.
@@ -113,42 +167,6 @@ pub fn composite_annotations_onto_rgb(
             dst_px[0] = (src_px[0] as u32 + ((dst_px[0] as u32 * inv + 127) / 255)).min(255) as u8;
             dst_px[1] = (src_px[1] as u32 + ((dst_px[1] as u32 * inv + 127) / 255)).min(255) as u8;
             dst_px[2] = (src_px[2] as u32 + ((dst_px[2] as u32 * inv + 127) / 255)).min(255) as u8;
-        }
-    }
-
-    // Apply pure `#0000FF` Screen blending directly onto the page RgbImage for
-    // `Shape::InternalLink` so white paper stays untouched and black text turns crisp blue.
-    let screen_u8 = |base: u8, blend: u8| -> u8 {
-        255 - (((255 - u32::from(base)) * (255 - u32::from(blend)) + 127) / 255) as u8
-    };
-    let img_w = w as usize;
-    let img_h = h as usize;
-    let raw_dst = image.as_mut();
-    for ann in annotations {
-        let Shape::InternalLink { quads, .. } = &ann.shape else {
-            continue;
-        };
-        let cr = (ann.style.color[0].clamp(0.0, 1.0) * 255.0).round() as u8;
-        let cg = (ann.style.color[1].clamp(0.0, 1.0) * 255.0).round() as u8;
-        let cb = (ann.style.color[2].clamp(0.0, 1.0) * 255.0).round() as u8;
-        for (a, b) in quads {
-            let r = paths::text_markup_rect_screen(*a, *b, tf);
-            if r.width < 0.5 || r.height < 0.5 {
-                continue;
-            }
-            let x0 = (r.x.floor().max(0.0) as usize).min(img_w);
-            let y0 = (r.y.floor().max(0.0) as usize).min(img_h);
-            let x1 = ((r.x + r.width).ceil().max(0.0) as usize).min(img_w);
-            let y1 = ((r.y + r.height).ceil().max(0.0) as usize).min(img_h);
-            for y in y0..y1 {
-                let row_off = y * img_w * 3;
-                for x in x0..x1 {
-                    let idx = row_off + x * 3;
-                    raw_dst[idx] = screen_u8(raw_dst[idx], cr);
-                    raw_dst[idx + 1] = screen_u8(raw_dst[idx + 1], cg);
-                    raw_dst[idx + 2] = screen_u8(raw_dst[idx + 2], cb);
-                }
-            }
         }
     }
 }
@@ -653,6 +671,11 @@ fn draw_single_annotation(
             }
         }
         Shape::Highlight { quads, kind } => {
+            if *kind == TextMarkupKind::TextColor {
+                // Composited via Screen optical blending directly onto the base page RGB
+                // buffer in `composite_annotations_onto_rgb`.
+                return;
+            }
             let paint = paint_for(stroke_color);
             if *kind == TextMarkupKind::Highlight {
                 for (rect, radius) in paths::highlight_quads_screen(quads, tf, unit_px) {
@@ -670,7 +693,7 @@ fn draw_single_annotation(
                         continue;
                     }
                     match kind {
-                        TextMarkupKind::Highlight => unreachable!(),
+                        TextMarkupKind::Highlight | TextMarkupKind::TextColor => unreachable!(),
                         TextMarkupKind::Underline | TextMarkupKind::Strikeout => {
                             let y = if *kind == TextMarkupKind::Underline {
                                 paths::text_underline_y(raw, unit_px, false)
@@ -1112,7 +1135,9 @@ fn draw_single_annotation(
                 Point::new(badge.x, badge.y + (0.8 * unit_px).clamp(0.6, 3.5)),
                 badge.size(),
             );
-            if let Some(sp) = paths::skia_path(|sink| paths::emit_sticky_note_badge(sink, shadow_rect)) {
+            if let Some(sp) =
+                paths::skia_path(|sink| paths::emit_sticky_note_badge(sink, shadow_rect))
+            {
                 pixmap.fill_path(
                     &sp,
                     &paint_for(Color::from_rgba(0.0, 0.0, 0.0, 0.14 * style.opacity)),
@@ -1341,7 +1366,13 @@ fn draw_rich_layout_to_pixmap(
                         line_cap: LineCap::Round,
                         ..Stroke::default()
                     };
-                    pixmap.stroke_path(&path, &paint_for(palette.color(*tone)), &stroke, xform, None);
+                    pixmap.stroke_path(
+                        &path,
+                        &paint_for(palette.color(*tone)),
+                        &stroke,
+                        xform,
+                        None,
+                    );
                 }
             }
             RichOp::Polyline {
@@ -1356,7 +1387,8 @@ fn draw_rich_layout_to_pixmap(
                     .iter()
                     .map(|p| Point::new(origin.x + p.x, origin.y + p.y))
                     .collect();
-                if let Some(path) = paths::skia_path(|sink| paths::emit_polyline(sink, &shifted, false))
+                if let Some(path) =
+                    paths::skia_path(|sink| paths::emit_polyline(sink, &shifted, false))
                 {
                     let stroke = Stroke {
                         width: *width,
@@ -1364,7 +1396,13 @@ fn draw_rich_layout_to_pixmap(
                         line_join: LineJoin::Round,
                         ..Stroke::default()
                     };
-                    pixmap.stroke_path(&path, &paint_for(palette.color(*tone)), &stroke, xform, None);
+                    pixmap.stroke_path(
+                        &path,
+                        &paint_for(palette.color(*tone)),
+                        &stroke,
+                        xform,
+                        None,
+                    );
                 }
             }
             RichOp::Text {

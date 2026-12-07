@@ -281,10 +281,18 @@ pub fn view<'a>(
         let tab_pressable = if entry.closing {
             Element::from(tab_surface)
         } else {
-            mouse_area(tab_surface)
+            let pressable: Element<'a, Message> = mouse_area(tab_surface)
                 .on_press(Message::TabPress(index))
                 .interaction(iced::mouse::Interaction::Pointer)
-                .into()
+                .into();
+            let tab_path = app.tab_path(index);
+            crate::ui::context_menu::right_click_area(pressable, move |window_at| {
+                Message::TitleRightClicked {
+                    path: tab_path.clone(),
+                    tab_index: Some(index),
+                    window_at,
+                }
+            })
         };
 
         let show_close = hovered && slot_width >= 48.0;
@@ -601,10 +609,18 @@ pub fn windows_inline_strip<'a>(
         let tab_pressable: Element<'a, Message> = if entry.closing {
             tab_surface
         } else {
-            mouse_area(tab_surface)
+            let pressable: Element<'a, Message> = mouse_area(tab_surface)
                 .on_press(Message::TabPress(index))
                 .interaction(iced::mouse::Interaction::Pointer)
-                .into()
+                .into();
+            let tab_path = app.tab_path(index);
+            crate::ui::context_menu::right_click_area(pressable, move |window_at| {
+                Message::TitleRightClicked {
+                    path: tab_path.clone(),
+                    tab_index: Some(index),
+                    window_at,
+                }
+            })
         };
 
         let show_close = hovered && slot_width >= 48.0;
@@ -947,6 +963,14 @@ pub fn overflow_dropdown_view<'a>(
                 hovered: false,
             })
             .interaction(iced::mouse::Interaction::Pointer);
+        let tab_path = app.tab_path(index);
+        let select_btn = crate::ui::context_menu::right_click_area(select_btn, move |window_at| {
+            Message::TitleRightClicked {
+                path: tab_path.clone(),
+                tab_index: Some(index),
+                window_at,
+            }
+        });
 
         let close_btn = button(container(Icon::Close.view(11.0, muted_color)).center(22))
             .width(22)
@@ -1063,15 +1087,12 @@ fn detach_ghost_layer<'a>(
             ..container::Style::default()
         });
 
-        let floating_pill = container(pill)
-            .width(Fill)
-            .height(Fill)
-            .padding(Padding {
-                top: ghost_y,
-                left: ghost_x,
-                right: 0.0,
-                bottom: 0.0,
-            });
+        let floating_pill = container(pill).width(Fill).height(Fill).padding(Padding {
+            top: ghost_y,
+            left: ghost_x,
+            right: 0.0,
+            bottom: 0.0,
+        });
 
         if let Some(target_pos) = drag.overflow_target_slot {
             let bar = bar_rect(app, window_width);
@@ -1088,13 +1109,13 @@ fn detach_ghost_layer<'a>(
             let slot_w = tabs_w / visible_count as f32;
             let indicator_x = (bar.x + slot_w * target_pos as f32 - 1.5).max(4.0);
             let indicator = container(
-                container(space().width(3).height((bar.height - 4.0).max(16.0))).style(
-                    move |_| container::Style {
+                container(space().width(3).height((bar.height - 4.0).max(16.0))).style(move |_| {
+                    container::Style {
                         background: Some(palette.accent.into()),
                         border: border::rounded(1.5),
                         ..container::Style::default()
-                    },
-                ),
+                    }
+                }),
             )
             .width(Fill)
             .height(Fill)
@@ -1104,7 +1125,12 @@ fn detach_ghost_layer<'a>(
                 right: 0.0,
                 bottom: 0.0,
             });
-            return Some(stack![indicator, floating_pill].width(Fill).height(Fill).into());
+            return Some(
+                stack![indicator, floating_pill]
+                    .width(Fill)
+                    .height(Fill)
+                    .into(),
+            );
         }
 
         return Some(floating_pill.into());

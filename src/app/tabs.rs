@@ -262,6 +262,18 @@ pub(super) fn same_document_path(a: &Path, b: &Path) -> bool {
 }
 
 impl App {
+    pub(crate) fn tab_path(&self, index: usize) -> Option<PathBuf> {
+        let slot = self.tab_slots.get(index)?;
+        if index == self.active_tab {
+            self.document()
+                .map(|doc| doc.path.clone())
+                .or_else(|| self.opening_path().cloned())
+                .or_else(|| slot.path.clone())
+        } else {
+            slot.effective_path().map(Path::to_path_buf)
+        }
+    }
+
     /// UI-agnostic view model for all open document tabs, consumed by macOS's
     /// floating tab bar and any future Windows tab UI layout.
     pub(crate) fn tab_entries(&self) -> Vec<ui::tabs::TabEntry> {
@@ -455,6 +467,8 @@ impl App {
         );
         let mut fresh_viewer = Viewer::default();
         fresh_viewer.set_wheel_zoom_default(self.hidden.wheel_behavior == WheelBehavior::Zoom);
+        fresh_viewer
+            .set_smooth_scroll(self.hidden.scroll_mode == crate::preferences::ScrollMode::Smooth);
         if let Some(scale) = self.options.scale_factor {
             fresh_viewer.set_scale_factor(scale);
         }
@@ -716,7 +730,10 @@ impl App {
             self.tab_overflow_close_at = None;
             self.tab_overflow_motion
                 .retarget(1.0, motion::duration::TAB_DROPDOWN_OPEN);
-        } else {
+        } else if !matches!(
+            self.context_menu,
+            Some(ui::context_menu::ContextMenu::DocumentTitle { .. })
+        ) {
             self.tab_overflow_close_at =
                 Some(Instant::now() + std::time::Duration::from_millis(140));
         }

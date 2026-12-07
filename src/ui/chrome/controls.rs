@@ -81,7 +81,7 @@ pub(super) fn file_capsule_for(
             a: 1.0,
             ..palette.toolbar
         };
-        container(crate::ui::surface::fade_text(
+        let title_box: Element<'_, Message> = container(crate::ui::surface::fade_text(
             title_text,
             title_font,
             theme::TEXT,
@@ -94,7 +94,19 @@ pub(super) fn file_capsule_for(
         ))
         .width(Fill)
         .height(theme::CONTROL)
-        .into()
+        .into();
+
+        if let Some(path) = doc.map(|d| d.path.clone()) {
+            crate::ui::context_menu::right_click_area(title_box, move |window_at| {
+                Message::TitleRightClicked {
+                    path: Some(path.clone()),
+                    tab_index: None,
+                    window_at,
+                }
+            })
+        } else {
+            title_box
+        }
     };
 
     let mut content = row![

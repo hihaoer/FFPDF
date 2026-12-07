@@ -340,7 +340,7 @@ fn dialog_title(kind: Kind, lang: Language) -> &'static str {
 pub fn view(app: &App, size: iced::Size) -> Element<'_, Message> {
     let state = app.dialog.as_ref().expect("visible dialog");
     let header = dialog_title(state.kind, app.language);
-    let spacing = if state.kind == Kind::Settings { 12 } else { 20 };
+    let spacing = if state.kind == Kind::Settings { 8 } else { 20 };
     let content = column![title(header, app.palette)]
         .spacing(spacing)
         .width(Fill);
@@ -519,6 +519,53 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
             .align_y(Center),
         )
         .push(rule(p))
+        .push(
+            row![
+                column![
+                    text(lang.pick("页面滑动效果", "Page scrolling")).size(13),
+                    note(
+                        lang.pick(
+                            "缓动平滑带弹性缓冲；常规直接无滑动缓冲",
+                            "Smooth spring inertia or standard immediate scroll",
+                        ),
+                        p,
+                    )
+                ]
+                .spacing(4)
+                .width(Fill),
+                container(segment(
+                    vec![
+                        choice(
+                            lang.pick("缓动平滑", "Smooth"),
+                            app.hidden.scroll_mode == crate::preferences::ScrollMode::Smooth,
+                            true,
+                            if app.hidden.scroll_mode == crate::preferences::ScrollMode::Smooth {
+                                Message::DialogIgnore
+                            } else {
+                                Message::SetScrollMode(crate::preferences::ScrollMode::Smooth)
+                            },
+                            p,
+                        ),
+                        choice(
+                            lang.pick("常规直接", "Standard"),
+                            app.hidden.scroll_mode == crate::preferences::ScrollMode::Direct,
+                            true,
+                            if app.hidden.scroll_mode == crate::preferences::ScrollMode::Direct {
+                                Message::DialogIgnore
+                            } else {
+                                Message::SetScrollMode(crate::preferences::ScrollMode::Direct)
+                            },
+                            p,
+                        ),
+                    ],
+                    p,
+                ))
+                .width(168)
+            ]
+            .spacing(12)
+            .align_y(Center),
+        )
+        .push(rule(p))
         .push(highlight_colors_section(app));
     if cfg!(windows) && app.chrome_style == theme::ChromeStyle::Windows {
         content = content.push(rule(p)).push(
@@ -599,76 +646,92 @@ fn view_settings<'a>(app: &'a App, mut content: Column<'a, Message>) -> Column<'
 fn highlight_colors_section<'a>(app: &'a App) -> Element<'a, Message> {
     let p = app.palette;
     let lang = app.language;
-    let mut dots = row![].spacing(8).align_y(Center);
 
-    for (idx, rgba) in app.highlight_colors.iter().copied().enumerate() {
-        let active = app.highlight_editor_slot == Some(idx);
-        let fill = Color::from_rgb(rgba[0], rgba[1], rgba[2]);
-        let inner_ring = theme::swatch_ring(p);
-        let inner = container(space().width(18).height(18)).style(move |_| container::Style {
-            background: Some(fill.into()),
-            border: iced::Border {
-                color: inner_ring,
-                width: 0.75,
-                radius: iced::border::radius(9.0),
-            },
-            ..Default::default()
-        });
-        let btn = button(container(inner).center(24))
-            .width(24)
-            .height(24)
-            .padding(0)
-            .on_press(Message::SelectHighlightPresetSlot(idx))
-            .style(move |_, status| {
-                let ring = if active {
-                    p.accent
-                } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                    p.muted
-                } else {
-                    Color::TRANSPARENT
-                };
-                button::Style {
-                    background: None,
-                    border: iced::Border {
-                        color: ring,
-                        width: if active { 1.8 } else { 1.0 },
-                        radius: iced::border::radius(12.0),
-                    },
-                    ..Default::default()
-                }
+    let preset_row = |title: &'static str,
+                      colors: [[f32; 4]; 5],
+                      active_slot: Option<usize>,
+                      on_select: fn(usize) -> Message,
+                      on_reset: Message| {
+        let mut dots = row![].spacing(8).align_y(Center);
+        for (idx, rgba) in colors.into_iter().enumerate() {
+            let active = active_slot == Some(idx);
+            let fill = Color::from_rgb(rgba[0], rgba[1], rgba[2]);
+            let inner_ring = theme::swatch_ring(p);
+            let inner = container(space().width(18).height(18)).style(move |_| container::Style {
+                background: Some(fill.into()),
+                border: iced::Border {
+                    color: inner_ring,
+                    width: 0.75,
+                    radius: iced::border::radius(9.0),
+                },
+                ..Default::default()
             });
-        dots = dots.push(btn);
-    }
+            let btn = button(container(inner).center(24))
+                .width(24)
+                .height(24)
+                .padding(0)
+                .on_press(on_select(idx))
+                .style(move |_, status| {
+                    let ring = if active {
+                        p.accent
+                    } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                        p.muted
+                    } else {
+                        Color::TRANSPARENT
+                    };
+                    button::Style {
+                        background: None,
+                        border: iced::Border {
+                            color: ring,
+                            width: if active { 1.8 } else { 1.0 },
+                            radius: iced::border::radius(12.0),
+                        },
+                        ..Default::default()
+                    }
+                });
+            dots = dots.push(btn);
+        }
 
-    let reset_btn = button(
-        text(lang.pick("恢复默认", "Reset"))
-            .size(11.5)
-            .color(p.muted),
-    )
-    .padding([4, 8])
-    .on_press(Message::ResetHighlightPresetColors)
-    .style(move |_, status| theme::ghost_button(p, status, false));
+        let reset_btn = button(
+            text(lang.pick("恢复默认", "Reset"))
+                .size(11.5)
+                .color(p.muted),
+        )
+        .padding([4, 8])
+        .on_press(on_reset)
+        .style(move |_, status| theme::ghost_button(p, status, false));
 
-    let header = row![
-        column![
-            text(lang.pick("默认高亮颜色", "Default highlight colors")).size(13),
-            note(
-                lang.pick(
-                    "点击色点可使用调色板或屏幕取色自定义右键高亮色",
-                    "Click any swatch to customize with palette or screen eyedropper",
-                ),
-                p,
-            )
-        ]
-        .spacing(4)
-        .width(Fill),
-        dots,
-        reset_btn,
+        row![text(title).size(13).width(Fill), dots, reset_btn,]
+            .spacing(10)
+            .align_y(Center)
+    };
+
+    let mut section = column![
+        preset_row(
+            lang.pick("默认高亮颜色", "Default highlight colors"),
+            app.highlight_colors,
+            app.highlight_editor_slot,
+            Message::SelectHighlightPresetSlot,
+            Message::ResetHighlightPresetColors,
+        ),
+        preset_row(
+            lang.pick("默认文字颜色", "Default text colors"),
+            app.text_colors,
+            app.text_color_editor_slot,
+            Message::SelectTextColorPresetSlot,
+            Message::ResetTextColorPresetColors,
+        ),
+        note(
+            lang.pick(
+                "点击色点可用调色板或屏幕取色自定义右键预设色",
+                "Click any swatch to customize with palette or eyedropper",
+            ),
+            p,
+        ),
     ]
-    .spacing(10)
-    .align_y(Center);
+    .spacing(6)
+    .width(Fill);
 
-    let mut section = column![header].spacing(10).width(Fill);
     if let Some(slot) = app.highlight_editor_slot
         && let Some(&rgba) = app.highlight_colors.get(slot)
     {
@@ -684,6 +747,22 @@ fn highlight_colors_section<'a>(app: &'a App) -> Element<'a, Message> {
             app.highlight_editor_hue,
             hex_value,
             crate::annotation::color::EyedropperTarget::HighlightPreset(slot),
+        ));
+    } else if let Some(slot) = app.text_color_editor_slot
+        && let Some(&rgba) = app.text_colors.get(slot)
+    {
+        let hex_value = if app.text_color_editor_hex.is_empty() {
+            crate::annotation::color::rgba_to_hex(rgba)
+        } else {
+            app.text_color_editor_hex.clone()
+        };
+        section = section.push(crate::annotation::color::custom_color_editor(
+            p,
+            lang,
+            rgba,
+            app.text_color_editor_hue,
+            hex_value,
+            crate::annotation::color::EyedropperTarget::TextColorPreset(slot),
         ));
     }
     section.into()
@@ -825,9 +904,7 @@ fn view_about<'a>(app: &'a App, content: Column<'a, Message>) -> Column<'a, Mess
             download_url,
             asset_name,
         } => {
-            let dl_url = download_url
-                .clone()
-                .unwrap_or_else(|| release_url.clone());
+            let dl_url = download_url.clone().unwrap_or_else(|| release_url.clone());
             let dl_label = match asset_name {
                 Some(name) => match lang {
                     Language::Zh => format!("下载 {name} ↗"),
@@ -1483,7 +1560,10 @@ fn view_insert_blank_pages<'a>(
         .style(move |_, status| theme::ghost_button(p, status, active));
         count_row = count_row.push(btn);
     }
-    content = content.push(field(note(lang.pick("插入页数", "Page count"), p), count_row));
+    content = content.push(field(
+        note(lang.pick("插入页数", "Page count"), p),
+        count_row,
+    ));
 
     content = content.push(field(
         note(lang.pick("纸张尺寸", "Page size"), p),
@@ -1607,14 +1687,13 @@ fn view_unlock_pdf<'a>(
     let file_card = container(
         row![
             column![
-                text(file_display)
-                    .size(12.5)
-                    .font(super::strong())
-                    .color(if state.unlock_input.is_some() {
+                text(file_display).size(12.5).font(super::strong()).color(
+                    if state.unlock_input.is_some() {
                         p.text
                     } else {
                         p.muted
-                    }),
+                    }
+                ),
                 if path_sub.is_empty() {
                     Element::from(space().height(0))
                 } else {
@@ -1640,7 +1719,10 @@ fn view_unlock_pdf<'a>(
         ..Default::default()
     });
 
-    content = content.push(field(note(lang.pick("源 PDF 文件", "Source PDF"), p), file_card));
+    content = content.push(field(
+        note(lang.pick("源 PDF 文件", "Source PDF"), p),
+        file_card,
+    ));
 
     // 2. Optional open password
     let pw_input = text_input(
@@ -1707,16 +1789,12 @@ fn view_unlock_pdf<'a>(
         let row_body = row![
             check_box,
             column![
-                text(title_str).size(12.5).color(if enabled {
-                    p.text
-                } else {
-                    p.faint
-                }),
-                text(sub_str).size(11.0).color(if enabled {
-                    p.muted
-                } else {
-                    p.faint
-                }),
+                text(title_str)
+                    .size(12.5)
+                    .color(if enabled { p.text } else { p.faint }),
+                text(sub_str)
+                    .size(11.0)
+                    .color(if enabled { p.muted } else { p.faint }),
             ]
             .spacing(2)
             .width(Fill),
@@ -1729,17 +1807,10 @@ fn view_unlock_pdf<'a>(
             .padding([8, 10])
             .on_press_maybe(enabled.then_some(msg))
             .style(move |_, status| {
-                let hovered = enabled
-                    && matches!(status, button::Status::Hovered | button::Status::Pressed);
+                let hovered =
+                    enabled && matches!(status, button::Status::Hovered | button::Status::Pressed);
                 button::Style {
-                    background: Some(
-                        if hovered {
-                            p.hover
-                        } else {
-                            p.raised
-                        }
-                        .into(),
-                    ),
+                    background: Some(if hovered { p.hover } else { p.raised }.into()),
                     border: iced::Border {
                         color: p.border,
                         width: 1.0,
@@ -1789,7 +1860,10 @@ fn view_unlock_pdf<'a>(
     .spacing(8)
     .width(Fill);
 
-    content = content.push(field(note(lang.pick("处理项目", "Options"), p), options_col));
+    content = content.push(field(
+        note(lang.pick("处理项目", "Options"), p),
+        options_col,
+    ));
 
     // 4. Inline result feedback banner (success with quick open button, or error)
     if let Some(result) = &state.unlock_result {

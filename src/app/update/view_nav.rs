@@ -62,12 +62,14 @@ impl App {
     ) {
         let source = self.tab.order.source_at(slot);
         if double_click {
+            let before = self.current_spot();
             self.set_view(ViewMode::Reader);
             self.navigate(navigation::Request {
                 destination: navigation::Destination::Source(source),
                 effect: navigation::Effect::Immediate,
                 record: false,
             });
+            self.record_navigation_if_moved(before);
         } else {
             self.tab
                 .organizer
@@ -267,8 +269,10 @@ impl App {
     }
 
     pub(super) fn handle_sidebar_scrolled(&mut self, viewport: iced::widget::scrollable::Viewport) {
+        let actual_y = viewport.absolute_offset().y;
+        self.sidebar.outline_viewport_offset = actual_y;
         if !self.sidebar.scrolling() {
-            self.sidebar.offset = viewport.absolute_offset().y;
+            self.sidebar.offset = actual_y;
         }
         self.sidebar.height = viewport.bounds().height;
     }

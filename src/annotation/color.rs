@@ -48,6 +48,7 @@ pub enum ColorTarget {
 pub enum EyedropperTarget {
     Annotation(ColorTarget),
     HighlightPreset(usize),
+    TextColorPreset(usize),
 }
 
 /// Persistent UI state for the annotation color system (recent custom colors,
@@ -305,6 +306,9 @@ pub fn custom_color_editor<'a>(
             EyedropperTarget::HighlightPreset(index) => {
                 Message::HighlightPresetHexInput { index, hex }
             }
+            EyedropperTarget::TextColorPreset(index) => {
+                Message::TextColorPresetHexInput { index, hex }
+            }
         })
         .size(11.5)
         .padding([4, 6])
@@ -327,19 +331,23 @@ pub fn custom_color_editor<'a>(
         .spacing(6)
         .align_y(Center);
 
-    container(column![sv_canvas, hue_canvas, controls].spacing(7).width(Fill))
-        .padding(8)
-        .width(Fill)
-        .style(move |_| container::Style {
-            background: Some(palette.raised.into()),
-            border: Border {
-                color: palette.border,
-                width: 1.0,
-                radius: border::radius(8.0),
-            },
-            ..container::Style::default()
-        })
-        .into()
+    container(
+        column![sv_canvas, hue_canvas, controls]
+            .spacing(7)
+            .width(Fill),
+    )
+    .padding(8)
+    .width(Fill)
+    .style(move |_| container::Style {
+        background: Some(palette.raised.into()),
+        border: Border {
+            color: palette.border,
+            width: 1.0,
+            radius: border::radius(8.0),
+        },
+        ..container::Style::default()
+    })
+    .into()
 }
 
 fn emit_hsv_message(target: EyedropperTarget, h: f32, s: f32, v: f32) -> Message {
@@ -354,6 +362,9 @@ fn emit_hsv_message(target: EyedropperTarget, h: f32, s: f32, v: f32) -> Message
         }
         EyedropperTarget::HighlightPreset(index) => {
             Message::SetHighlightPresetHsv { index, h, s, v }
+        }
+        EyedropperTarget::TextColorPreset(index) => {
+            Message::SetTextColorPresetHsv { index, h, s, v }
         }
     }
 }

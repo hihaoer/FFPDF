@@ -408,16 +408,16 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                         state.drag = Drag::Scrollbar { grab };
                     }
                     (_, Some(hthumb)) if in_h_gutter => {
-                        let grab = if position.x >= hthumb.x && position.x <= hthumb.x + hthumb.width
-                        {
-                            position.x - hthumb.x
-                        } else {
-                            let grab = hthumb.width / 2.0;
-                            publish(Interaction::ScrolledXTo {
-                                fraction: self.scroll_x_fraction(hthumb, position.x, grab),
-                            });
-                            grab
-                        };
+                        let grab =
+                            if position.x >= hthumb.x && position.x <= hthumb.x + hthumb.width {
+                                position.x - hthumb.x
+                            } else {
+                                let grab = hthumb.width / 2.0;
+                                publish(Interaction::ScrolledXTo {
+                                    fraction: self.scroll_x_fraction(hthumb, position.x, grab),
+                                });
+                                grab
+                            };
 
                         state.drag = Drag::HScrollbar { grab };
                     }
@@ -1131,6 +1131,7 @@ struct LinkRecolorKey {
     px1: u32,
     py1: u32,
     color_rgb: [u8; 3],
+    opacity_u8: u8,
 }
 
 static LINK_RECOLOR_CACHE: std::sync::LazyLock<
@@ -1139,9 +1140,9 @@ static LINK_RECOLOR_CACHE: std::sync::LazyLock<
     std::sync::Mutex::new(lru::LruCache::new(std::num::NonZeroUsize::new(64).unwrap()))
 });
 
-/// Composites pure `#0000FF` Screen-blended link text patches directly over the
-/// rendered page tiles: white paper stays 100% transparent (no background block,
-/// no underline) while dark glyphs become crisp hyperlink blue.
+/// Composites Screen-blended text recolor patches (`InternalLink` and
+/// `TextMarkupKind::TextColor`) directly over the rendered page tiles:
+/// white paper stays 100% transparent while dark glyphs take on the chosen color.
 #[allow(clippy::too_many_arguments)]
 fn draw_internal_link_recolors(
     renderer: &mut iced::Renderer,
@@ -1157,14 +1158,23 @@ fn draw_internal_link_recolors(
     filter: image::FilterMethod,
     clip: Rectangle,
 ) {
+    use crate::annotation::model::{Shape, TextMarkupKind};
+
     let source = overlay.order.source_at(page);
     let Some(list) = overlay.state.page_annotations(source) else {
         return;
     };
-    let has_links = list
-        .iter()
-        .any(|ann| matches!(ann.shape, crate::annotation::model::Shape::InternalLink { .. }));
-    if !has_links || page_width == 0 || page_height == 0 {
+    let has_recolors = list.iter().any(|ann| {
+        matches!(
+            ann.shape,
+            Shape::InternalLink { .. }
+                | Shape::Highlight {
+                    kind: TextMarkupKind::TextColor,
+                    ..
+                }
+        )
+    });
+    if !has_recolors || page_width == 0 || page_height == 0 {
         return;
     }
 
@@ -1187,17 +1197,31 @@ fn draw_internal_link_recolors(
     );
     let scale_bits = scale.to_bits();
 
-    let screen_u8 = |base: u8, blend: u8| -> u8 {
-        255 - (((255 - u32::from(base)) * (255 - u32::from(blend)) + 127) / 255) as u8
+    let screen_u8 = |base: u8, blend: u8, op_u8: u8| -> u8 {
+        let screened =
+            255 - (((255 - u32::from(base)) * (255 - u32::from(blend)) + 127) / 255) as u8;
+        if op_u8 == 255 {
+            screened
+        } else {
+            let b = u32::from(base);
+            let s = u32::from(screened);
+            (b + ((s - b) * u32::from(op_u8) + 127) / 255) as u8
+        }
     };
 
     for ann in list {
-        let crate::annotation::model::Shape::InternalLink { quads, .. } = &ann.shape else {
-            continue;
+        let quads = match &ann.shape {
+            Shape::InternalLink { quads, .. }
+            | Shape::Highlight {
+                quads,
+                kind: TextMarkupKind::TextColor,
+            } => quads,
+            _ => continue,
         };
         let cr = (ann.style.color[0].clamp(0.0, 1.0) * 255.0).round() as u8;
         let cg = (ann.style.color[1].clamp(0.0, 1.0) * 255.0).round() as u8;
         let cb = (ann.style.color[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let op_u8 = (ann.style.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
 
         for (quad_idx, &(qa, qb)) in quads.iter().enumerate() {
             let p0 = pixel_view.paper_norm_to_screen(qa);
@@ -1226,6 +1250,7 @@ fn draw_internal_link_recolors(
                 px1,
                 py1,
                 color_rgb: [cr, cg, cb],
+                opacity_u8: op_u8,
             };
 
             let cached_handle = LINK_RECOLOR_CACHE
@@ -1283,9 +1308,9 @@ fn draw_internal_link_recolors(
                                 let si = (sy * (*tw as usize) + sx) * 4;
                                 let di = (dy * (w as usize) + dx) * 4;
                                 if si + 3 < src_bytes.len() && di + 3 < rgba.len() {
-                                    rgba[di] = screen_u8(src_bytes[si], cr);
-                                    rgba[di + 1] = screen_u8(src_bytes[si + 1], cg);
-                                    rgba[di + 2] = screen_u8(src_bytes[si + 2], cb);
+                                    rgba[di] = screen_u8(src_bytes[si], cr, op_u8);
+                                    rgba[di + 1] = screen_u8(src_bytes[si + 1], cg, op_u8);
+                                    rgba[di + 2] = screen_u8(src_bytes[si + 2], cb, op_u8);
                                     rgba[di + 3] = src_bytes[si + 3];
                                 }
                             }

@@ -25,7 +25,7 @@ impl AnnotationState {
     /// Converts a selected text annotation between `TextKind::Point` and
     /// `TextKind::Area` in place (VectorCraft `typewidget.rs` double-click).
     #[allow(dead_code)]
-pub(super) fn toggle_text_kind(
+    pub(super) fn toggle_text_kind(
         &mut self,
         source: PageSourceId,
         id: AnnotationId,
@@ -515,8 +515,8 @@ pub(super) fn toggle_text_kind(
                                 kind: kind @ TextKind::Point,
                                 ..
                             } => {
-                                *anchor =
-                                    paper.vis_to_norm(VisPoint::new(orig_bounds.x0, orig_bounds.y0));
+                                *anchor = paper
+                                    .vis_to_norm(VisPoint::new(orig_bounds.x0, orig_bounds.y0));
                                 *kind = TextKind::Area {
                                     end: paper
                                         .vis_to_norm(VisPoint::new(orig_bounds.x1, orig_bounds.y1)),
@@ -882,9 +882,7 @@ pub(super) fn toggle_text_kind(
                         recorded_edit,
                     };
                 }
-                let next_vis = if shift
-                    && let Some(&last) = draft.points.last()
-                {
+                let next_vis = if shift && let Some(&last) = draft.points.last() {
                     let prev = paper.norm_to_vis(last);
                     let (dx, dy) = super::super::geometry::constrain_angle_45(
                         hit.point_vis.x - prev.x,

@@ -75,9 +75,33 @@ impl App {
             return;
         }
         self.hidden.wheel_behavior = behavior;
-        self.tab
-            .viewer
-            .set_wheel_zoom_default(behavior == WheelBehavior::Zoom);
+        let zoom_default = behavior == WheelBehavior::Zoom;
+        self.tab.viewer.set_wheel_zoom_default(zoom_default);
+        for slot in &mut self.tab_slots {
+            if let Some(session) = slot.session.as_mut() {
+                session.viewer.set_wheel_zoom_default(zoom_default);
+            }
+        }
+        if !cfg!(test) {
+            let _ = crate::preferences::save_hidden_preferences(self.hidden);
+        }
+    }
+
+    pub(super) fn handle_set_scroll_mode(&mut self, mode: ScrollMode) {
+        if self.hidden.scroll_mode == mode {
+            return;
+        }
+        self.hidden.scroll_mode = mode;
+        let smooth = mode == ScrollMode::Smooth;
+        self.tab.viewer.set_smooth_scroll(smooth);
+        for slot in &mut self.tab_slots {
+            if let Some(session) = slot.session.as_mut() {
+                session.viewer.set_smooth_scroll(smooth);
+            }
+        }
+        if !smooth {
+            self.sidebar.stop_scroll();
+        }
         if !cfg!(test) {
             let _ = crate::preferences::save_hidden_preferences(self.hidden);
         }
@@ -381,6 +405,9 @@ impl App {
         if index >= self.highlight_colors.len() {
             return;
         }
+        self.text_color_editor_slot = None;
+        self.text_color_editor_hex.clear();
+        self.text_color_editor_hue = None;
         if self.highlight_editor_slot == Some(index) {
             self.highlight_editor_slot = None;
             self.highlight_editor_hex.clear();
@@ -393,13 +420,7 @@ impl App {
         }
     }
 
-    pub(super) fn handle_set_highlight_preset_hsv(
-        &mut self,
-        index: usize,
-        h: f32,
-        s: f32,
-        v: f32,
-    ) {
+    pub(super) fn handle_set_highlight_preset_hsv(&mut self, index: usize, h: f32, s: f32, v: f32) {
         if index >= self.highlight_colors.len() {
             return;
         }
@@ -440,6 +461,72 @@ impl App {
         }
     }
 
+    pub(super) fn handle_select_text_color_preset_slot(&mut self, index: usize) {
+        if index >= self.text_colors.len() {
+            return;
+        }
+        self.highlight_editor_slot = None;
+        self.highlight_editor_hex.clear();
+        self.highlight_editor_hue = None;
+        if self.text_color_editor_slot == Some(index) {
+            self.text_color_editor_slot = None;
+            self.text_color_editor_hex.clear();
+            self.text_color_editor_hue = None;
+        } else {
+            self.text_color_editor_slot = Some(index);
+            self.text_color_editor_hex =
+                crate::annotation::color::rgba_to_hex(self.text_colors[index]);
+            self.text_color_editor_hue = None;
+        }
+    }
+
+    pub(super) fn handle_set_text_color_preset_hsv(
+        &mut self,
+        index: usize,
+        h: f32,
+        s: f32,
+        v: f32,
+    ) {
+        if index >= self.text_colors.len() {
+            return;
+        }
+        let rgba = crate::annotation::color::hsv_to_rgb(h, s, v);
+        self.text_colors[index] = rgba;
+        self.text_color_editor_slot = Some(index);
+        self.text_color_editor_hue = Some(h.rem_euclid(360.0));
+        self.text_color_editor_hex = crate::annotation::color::rgba_to_hex(rgba);
+        if !cfg!(test) {
+            let _ = crate::preferences::save_text_colors(&self.text_colors);
+        }
+    }
+
+    pub(super) fn handle_text_color_preset_hex_input(&mut self, index: usize, hex: String) {
+        if index >= self.text_colors.len() {
+            return;
+        }
+        self.text_color_editor_slot = Some(index);
+        self.text_color_editor_hex = hex.clone();
+        if let Some(rgba) = crate::annotation::color::parse_hex_color(&hex) {
+            self.text_colors[index] = rgba;
+            self.text_color_editor_hue = None;
+            if !cfg!(test) {
+                let _ = crate::preferences::save_text_colors(&self.text_colors);
+            }
+        }
+    }
+
+    pub(super) fn handle_reset_text_color_preset_colors(&mut self) {
+        self.text_colors = crate::preferences::DEFAULT_TEXT_COLORS;
+        if let Some(slot) = self.text_color_editor_slot {
+            self.text_color_editor_hex =
+                crate::annotation::color::rgba_to_hex(self.text_colors[slot]);
+            self.text_color_editor_hue = None;
+        }
+        if !cfg!(test) {
+            let _ = crate::preferences::save_text_colors(&self.text_colors);
+        }
+    }
+
     pub(super) fn handle_start_eyedropper(
         &mut self,
         target: crate::annotation::color::EyedropperTarget,
@@ -456,6 +543,11 @@ impl App {
                 .get(idx)
                 .copied()
                 .unwrap_or(crate::preferences::DEFAULT_HIGHLIGHT_COLORS[0]),
+            crate::annotation::color::EyedropperTarget::TextColorPreset(idx) => self
+                .text_colors
+                .get(idx)
+                .copied()
+                .unwrap_or(crate::preferences::DEFAULT_TEXT_COLORS[0]),
         };
         let preview = native_window::sample_screen_pixel_at_cursor()
             .map(|s| s.rgba)
@@ -523,6 +615,17 @@ impl App {
                     self.highlight_editor_hue = None;
                     if !cfg!(test) {
                         let _ = crate::preferences::save_highlight_colors(&self.highlight_colors);
+                    }
+                }
+            }
+            crate::annotation::color::EyedropperTarget::TextColorPreset(index) => {
+                if index < self.text_colors.len() {
+                    self.text_colors[index] = rgba;
+                    self.text_color_editor_slot = Some(index);
+                    self.text_color_editor_hex = crate::annotation::color::rgba_to_hex(rgba);
+                    self.text_color_editor_hue = None;
+                    if !cfg!(test) {
+                        let _ = crate::preferences::save_text_colors(&self.text_colors);
                     }
                 }
             }

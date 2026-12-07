@@ -456,6 +456,10 @@ impl Viewer {
         if self.doc.is_none() {
             return;
         }
+        if !self.smooth_scroll {
+            self.scroll_by(dx, dy);
+            return;
+        }
         let maximum = self.max_scroll();
         let motion = self.wheel.get_or_insert(WheelMotion {
             target: (self.scroll_x, self.scroll_y),
@@ -503,6 +507,10 @@ impl Viewer {
     ) {
         self.page_scroll = None;
         if self.doc.is_none() {
+            return;
+        }
+        if !self.smooth_scroll {
+            self.scroll_by(dx, dy);
             return;
         }
         let maximum = self.max_scroll();
@@ -698,7 +706,7 @@ impl Viewer {
         }
         let target = (next_row * stride).min(count - 1);
         self.heading = direction.signum() as f64;
-        if self.presenting {
+        if self.presenting || !self.smooth_scroll {
             self.go_to_page(target);
         } else {
             let to = self.scroll_target(target, None);

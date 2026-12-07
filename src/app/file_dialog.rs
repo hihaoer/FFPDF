@@ -177,7 +177,10 @@ impl App {
     pub(super) fn dialog_page_range_input(&mut self, raw: String) {
         let page_count = self.tab.viewer.page_count();
         if let Some(dialog) = &mut self.dialog
-            && matches!(dialog.kind, dialog::Kind::Export | dialog::Kind::DeletePages)
+            && matches!(
+                dialog.kind,
+                dialog::Kind::Export | dialog::Kind::DeletePages
+            )
         {
             dialog.selected_pages = crate::ui::expand::parse_page_range(&raw, page_count);
             dialog.range_input = raw;
@@ -193,7 +196,10 @@ impl App {
             return;
         }
         if let Some(dialog) = &mut self.dialog
-            && matches!(dialog.kind, dialog::Kind::Export | dialog::Kind::DeletePages)
+            && matches!(
+                dialog.kind,
+                dialog::Kind::Export | dialog::Kind::DeletePages
+            )
         {
             match dialog.selected_pages.binary_search(&page) {
                 Ok(idx) => {
@@ -213,7 +219,10 @@ impl App {
     pub(super) fn dialog_export_pages_preset(&mut self, preset: dialog::PageSelectionPreset) {
         let page_count = self.tab.viewer.page_count();
         if let Some(dialog) = &mut self.dialog
-            && matches!(dialog.kind, dialog::Kind::Export | dialog::Kind::DeletePages)
+            && matches!(
+                dialog.kind,
+                dialog::Kind::Export | dialog::Kind::DeletePages
+            )
         {
             let next: Vec<u32> = match preset {
                 dialog::PageSelectionPreset::All => (0..page_count).collect(),

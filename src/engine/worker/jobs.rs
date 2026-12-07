@@ -10,8 +10,7 @@ use crate::engine::{
 };
 
 use super::document::{
-    atomic_save, atomic_write, publish_save, remap_outline, same_file, stage_save,
-    stage_save_bytes,
+    atomic_save, atomic_write, publish_save, remap_outline, same_file, stage_save, stage_save_bytes,
 };
 use super::extract::{extract, rules};
 use super::{Active, SEARCH_STRIDE, Session};

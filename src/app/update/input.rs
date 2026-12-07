@@ -428,9 +428,7 @@ impl App {
                     self.context_menu = None;
                     return Task::none();
                 }
-                if self.tab.annotation.is_text_editing()
-                    && self.tab.annotation.commit_text_edit()
-                {
+                if self.tab.annotation.is_text_editing() && self.tab.annotation.commit_text_edit() {
                     self.record_annotation_undo();
                 }
                 if self.tab.annotation.is_multipoint_drawing() {
@@ -444,6 +442,8 @@ impl App {
                     let selected_text = self.tab.viewer.selected_text_preview().unwrap_or_default();
                     let has_overlapping_markup =
                         self.tab.annotation.has_overlapping_text_markup(&pages);
+                    let has_overlapping_text_color =
+                        self.tab.annotation.has_overlapping_text_color(&pages);
                     self.context_menu = Some(ui::context_menu::ContextMenu::TextSelection {
                         window_at,
                         selected_text,
@@ -451,6 +451,7 @@ impl App {
                         anchor_slot,
                         anchor_top_pt,
                         has_overlapping_markup,
+                        has_overlapping_text_color,
                     });
                 } else if let Some(hit) = self.annotation_page_hit(at)
                     && let Some(sticky) = self.tab.annotation.sticky_note_badge_at(hit)
@@ -480,7 +481,8 @@ impl App {
                         id,
                     });
                 } else {
-                    self.context_menu = Some(ui::context_menu::ContextMenu::ViewerPage { window_at });
+                    self.context_menu =
+                        Some(ui::context_menu::ContextMenu::ViewerPage { window_at });
                 }
             }
             Interaction::Hovered { at } => {
@@ -494,7 +496,8 @@ impl App {
                     && !self.tab.annotation.is_text_editing()
                 {
                     let hit = self.annotation_page_hit(at);
-                    self.hovered_sticky = hit.and_then(|h| self.tab.annotation.sticky_note_badge_at(h));
+                    self.hovered_sticky =
+                        hit.and_then(|h| self.tab.annotation.sticky_note_badge_at(h));
                     self.hovered_link = if self.hovered_sticky.is_none() {
                         hit.and_then(|h| self.tab.annotation.internal_link_at(h))
                     } else {
@@ -518,6 +521,13 @@ impl App {
         let Some(menu) = self.context_menu.take() else {
             return Task::none();
         };
+        if matches!(menu, ContextMenu::DocumentTitle { .. })
+            && !self.tab_overflow_hovered
+            && self.tab_overflow_motion.to > 0.5
+        {
+            self.tab_overflow_close_at =
+                Some(Instant::now() + std::time::Duration::from_millis(140));
+        }
 
         match (menu, action) {
             (_, Action::Close) => Task::none(),
@@ -594,6 +604,29 @@ impl App {
                 self.tab.viewer.clear_selection();
                 Task::none()
             }
+            (ContextMenu::TextSelection { pages, .. }, Action::TextColor(rgba)) => {
+                if self
+                    .tab
+                    .annotation
+                    .add_text_markup(pages, TextMarkupKind::TextColor, rgba, 1.0)
+                {
+                    self.record_annotation_undo();
+                }
+                self.tab.viewer.clear_selection();
+                Task::none()
+            }
+            (ContextMenu::TextSelection { pages, .. }, Action::ClearTextColor) => {
+                if self.tab.annotation.remove_overlapping_text_color(&pages) {
+                    self.record_annotation_undo();
+                    self.notify(
+                        self.language
+                            .pick("已恢复原文字颜色", "Restored text color"),
+                        Tone::Info,
+                    );
+                }
+                self.tab.viewer.clear_selection();
+                Task::none()
+            }
             (ContextMenu::TextSelection { pages, .. }, Action::AddNote) => {
                 self.tab.viewer.clear_selection();
                 let Some((source, quads)) = pages.into_iter().find(|(_, q)| !q.is_empty()) else {
@@ -632,10 +665,7 @@ impl App {
             }
             (ContextMenu::StickyNote { source, id, .. }, Action::EditStickyNote) => {
                 if let Some(view) = self.annotation_page_view(source)
-                    && self
-                        .tab
-                        .annotation
-                        .edit_sticky_note_by_id(source, id, view)
+                    && self.tab.annotation.edit_sticky_note_by_id(source, id, view)
                 {
                     self.hovered_sticky = None;
                     self.hovered_link = None;
@@ -786,6 +816,28 @@ impl App {
                 self.animate_viewer_transition(|viewer| viewer.set_fit(ui::viewer::Fit::Page));
                 Task::none()
             }
+            (ContextMenu::DocumentTitle { .. }, Action::OpenFileLocation(path)) => {
+                if !cfg!(test)
+                    && let Err(error) = crate::web::open_file_location(&path)
+                {
+                    self.notify(
+                        format!(
+                            "{}{error}",
+                            self.language
+                                .pick("无法打开文件位置：", "Could not open file location: ")
+                        ),
+                        Tone::Error,
+                    );
+                }
+                Task::none()
+            }
+            (ContextMenu::DocumentTitle { .. }, Action::CloseFile(tab_index)) => {
+                if let Some(index) = tab_index {
+                    self.request_close_tab(index)
+                } else {
+                    self.handle_close_document()
+                }
+            }
             (ContextMenu::ViewerPage { .. }, Action::ExpandPages) => {
                 let page = self.current_page();
                 self.open_expand_for_slots(vec![page]);
@@ -799,8 +851,7 @@ impl App {
     /// a text selection on the target page, using the selected text line & snippet.
     fn complete_internal_link_pick_from_selection(&mut self) -> bool {
         let raw = self.tab.viewer.selected_quads();
-        let Some((target_slot, page_size, rects)) =
-            raw.into_iter().find(|(_, _, r)| !r.is_empty())
+        let Some((target_slot, page_size, rects)) = raw.into_iter().find(|(_, _, r)| !r.is_empty())
         else {
             return false;
         };
@@ -849,10 +900,12 @@ impl App {
         {
             let paper = hit.view.paper_frame();
             let b = ann.rotated_visual_bounds(paper, paper.page_points);
-            let top_screen = hit.view.paper_vis_to_screen(crate::annotation::geometry::VisPoint::new(
-                b.center().x,
-                b.y0,
-            ));
+            let top_screen =
+                hit.view
+                    .paper_vis_to_screen(crate::annotation::geometry::VisPoint::new(
+                        b.center().x,
+                        b.y0,
+                    ));
             if hit.view.rect.height > 1.0 {
                 target_slot = slot;
                 target_top_norm =
@@ -864,7 +917,9 @@ impl App {
                     | crate::annotation::model::Shape::Bubble { content, .. }
                     | crate::annotation::model::Shape::MarginNote { content, .. }
                     | crate::annotation::model::Shape::StickyNote { content, .. } => {
-                        truncate_link_label(&content.split_whitespace().collect::<Vec<_>>().join(" "))
+                        truncate_link_label(
+                            &content.split_whitespace().collect::<Vec<_>>().join(" "),
+                        )
                     }
                     crate::annotation::model::Shape::Image { .. } => {
                         self.language.pick("图片元素", "Image").to_string()
@@ -994,8 +1049,7 @@ impl App {
                     // Anchor right next to original content edge with a consistent card width
                     // instead of stretching all the way to the far right of an extra-wide page.
                     let x0 = orig_right_norm;
-                    let x1 = (x0 + default_card_norm.max(right_margin_norm.min(0.42)))
-                        .min(crop.x1);
+                    let x1 = (x0 + default_card_norm.max(right_margin_norm.min(0.42))).min(crop.x1);
                     (x0, x1)
                 } else {
                     // Overlay cleanly on the right edge of the current page without widening.
@@ -1342,7 +1396,14 @@ impl App {
     }
 
     pub(super) fn handle_escape(&mut self) -> Task<Message> {
-        if self.context_menu.take().is_some() {
+        if let Some(menu) = self.context_menu.take() {
+            if matches!(menu, ui::context_menu::ContextMenu::DocumentTitle { .. })
+                && !self.tab_overflow_hovered
+                && self.tab_overflow_motion.to > 0.5
+            {
+                self.tab_overflow_close_at =
+                    Some(Instant::now() + std::time::Duration::from_millis(140));
+            }
             return Task::none();
         }
         if self.eyedropper.take().is_some() {

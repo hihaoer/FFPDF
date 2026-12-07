@@ -207,8 +207,9 @@ pub fn hit_annotation(
             }
             // Hit-test source highlight quads so clicking the highlighted text selects the note.
             for (a, b) in quads {
-                let r = super::geometry::VisRect::from_points(tf.norm_to_vis(*a), tf.norm_to_vis(*b))
-                    .inflate(pad, pad);
+                let r =
+                    super::geometry::VisRect::from_points(tf.norm_to_vis(*a), tf.norm_to_vis(*b))
+                        .inflate(pad, pad);
                 if r.contains(point) {
                     return true;
                 }

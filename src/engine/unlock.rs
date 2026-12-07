@@ -89,7 +89,10 @@ pub fn unlock_pdf_file(opts: &UnlockOptions) -> Result<UnlockSummary, String> {
     let lang = crate::i18n::current();
     if !opts.remove_encryption && !opts.remove_signatures {
         return Err(lang
-            .pick("请至少勾选一项解锁操作", "Select at least one unlock option")
+            .pick(
+                "请至少勾选一项解锁操作",
+                "Select at least one unlock option",
+            )
             .to_string());
     }
     let raw_bytes = fs::read(&opts.input_path).map_err(|e| match lang {
@@ -151,9 +154,7 @@ fn decrypt_with_pdfium(opts: &UnlockOptions, lang: Language) -> Result<(LopdfDoc
 
     let (plain_bytes, outlines, heights, page_count) = {
         let _exclusive = super::worker::exclusive();
-        let pdfium = super::worker::pdfium()
-            .as_ref()
-            .map_err(|e| e.clone())?;
+        let pdfium = super::worker::pdfium().as_ref().map_err(|e| e.clone())?;
 
         let src_doc = pdfium
             .load_pdf_from_file(&opts.input_path, password)
@@ -207,7 +208,11 @@ fn decrypt_with_pdfium(opts: &UnlockOptions, lang: Language) -> Result<(LopdfDoc
     Ok((doc, page_count))
 }
 
-fn describe_unlock_open_error(error: &PdfiumError, supplied_password: bool, lang: Language) -> String {
+fn describe_unlock_open_error(
+    error: &PdfiumError,
+    supplied_password: bool,
+    lang: Language,
+) -> String {
     let is_pw = matches!(
         error,
         PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError)
@@ -458,25 +463,15 @@ fn filter_sig_array(
     match arr_obj {
         Object::Reference(arr_id) => {
             if let Ok(Object::Array(items)) = doc.get_object(arr_id).cloned() {
-                let filtered = filter_sig_items(
-                    doc,
-                    items,
-                    sig_ids,
-                    removed_sig_ids,
-                    removed_inline_sigs,
-                );
+                let filtered =
+                    filter_sig_items(doc, items, sig_ids, removed_sig_ids, removed_inline_sigs);
                 doc.objects.insert(arr_id, Object::Array(filtered));
             }
             Object::Reference(arr_id)
         }
         Object::Array(items) => {
-            let filtered = filter_sig_items(
-                doc,
-                items,
-                sig_ids,
-                removed_sig_ids,
-                removed_inline_sigs,
-            );
+            let filtered =
+                filter_sig_items(doc, items, sig_ids, removed_sig_ids, removed_inline_sigs);
             Object::Array(filtered)
         }
         other => other,
@@ -600,7 +595,10 @@ mod tests {
         let content_id = doc.new_object_id();
         doc.objects.insert(
             content_id,
-            Object::Stream(Stream::new(Dictionary::new(), b"BT /F1 12 Tf 72 720 Td (Signed) Tj ET".to_vec())),
+            Object::Stream(Stream::new(
+                Dictionary::new(),
+                b"BT /F1 12 Tf 72 720 Td (Signed) Tj ET".to_vec(),
+            )),
         );
 
         // Signature value dictionary (`/Type /Sig` + `/ByteRange` + `/Contents`).
@@ -652,7 +650,10 @@ mod tests {
         sig_widget.set("Type", Object::Name(b"Annot".to_vec()));
         sig_widget.set("Subtype", Object::Name(b"Widget".to_vec()));
         sig_widget.set("FT", Object::Name(b"Sig".to_vec()));
-        sig_widget.set("T", Object::String(b"Signature1".to_vec(), lopdf::StringFormat::Literal));
+        sig_widget.set(
+            "T",
+            Object::String(b"Signature1".to_vec(), lopdf::StringFormat::Literal),
+        );
         sig_widget.set("V", Object::Reference(sig_val_id));
         sig_widget.set(
             "Rect",
@@ -673,7 +674,10 @@ mod tests {
         invis_sig.set("Type", Object::Name(b"Annot".to_vec()));
         invis_sig.set("Subtype", Object::Name(b"Widget".to_vec()));
         invis_sig.set("FT", Object::Name(b"Sig".to_vec()));
-        invis_sig.set("T", Object::String(b"DocCert".to_vec(), lopdf::StringFormat::Literal));
+        invis_sig.set(
+            "T",
+            Object::String(b"DocCert".to_vec(), lopdf::StringFormat::Literal),
+        );
         invis_sig.set("V", Object::Reference(sig_val_id));
         invis_sig.set(
             "Rect",
@@ -773,7 +777,13 @@ mod tests {
 
         let cleaned = LopdfDoc::load(&output).expect("load unlocked pdf");
         assert!(cleaned.catalog().unwrap().get(b"Perms").is_err());
-        let acro_ref = cleaned.catalog().unwrap().get(b"AcroForm").unwrap().as_reference().unwrap();
+        let acro_ref = cleaned
+            .catalog()
+            .unwrap()
+            .get(b"AcroForm")
+            .unwrap()
+            .as_reference()
+            .unwrap();
         let acro = cleaned.get_dictionary(acro_ref).unwrap();
         assert!(acro.get(b"SigFlags").is_err());
         assert!(acro.get(b"Fields").unwrap().as_array().unwrap().is_empty());
@@ -825,7 +835,13 @@ mod tests {
 
         let cleaned = LopdfDoc::load(&output).expect("load cleaned pdf");
         let page_id = *cleaned.get_pages().values().next().unwrap();
-        assert!(cleaned.get_dictionary(page_id).unwrap().get(b"Annots").is_err());
+        assert!(
+            cleaned
+                .get_dictionary(page_id)
+                .unwrap()
+                .get(b"Annots")
+                .is_err()
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

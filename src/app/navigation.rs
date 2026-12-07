@@ -197,39 +197,49 @@ impl App {
         });
     }
 
+    pub(super) fn record_navigation_if_moved(&mut self, before: Option<Spot>) {
+        if let (Some(before), Some(after)) = (before, self.current_spot())
+            && !before.is_near(after)
+        {
+            self.tab.navigation.record(before);
+        }
+    }
+
     pub(super) fn navigate(&mut self, request: Request) {
         let before = if request.record {
             self.current_spot()
         } else {
             None
         };
+        let effect = match request.effect {
+            Effect::Smooth if !self.tab.viewer.smooth_scroll() => Effect::Immediate,
+            other => other,
+        };
 
-        match request.destination {
-            Destination::Edge { end } => match request.effect {
-                Effect::Smooth => {
-                    if end {
-                        self.tab.viewer.animate_to_end();
-                    } else {
-                        self.tab.viewer.animate_to_start();
+        let target_page = match request.destination {
+            Destination::Edge { end } => {
+                let page = if end {
+                    self.tab.viewer.page_count().saturating_sub(1)
+                } else {
+                    0
+                };
+                match effect {
+                    Effect::Smooth => {
+                        if end {
+                            self.tab.viewer.animate_to_end();
+                        } else {
+                            self.tab.viewer.animate_to_start();
+                        }
+                    }
+                    Effect::Immediate => {
+                        self.tab.viewer.go_to_page(page);
+                    }
+                    Effect::Present => {
+                        self.tab.viewer.present_page(page);
                     }
                 }
-                Effect::Immediate => {
-                    let page = if end {
-                        self.tab.viewer.page_count().saturating_sub(1)
-                    } else {
-                        0
-                    };
-                    self.tab.viewer.go_to_page(page);
-                }
-                Effect::Present => {
-                    let page = if end {
-                        self.tab.viewer.page_count().saturating_sub(1)
-                    } else {
-                        0
-                    };
-                    self.tab.viewer.present_page(page);
-                }
-            },
+                Some(page)
+            }
             other => {
                 let (page, top) = match other {
                     Destination::LoadedSlot { page, top } => (page, top),
@@ -245,21 +255,30 @@ impl App {
                     Destination::Edge { .. } => unreachable!(),
                 };
 
-                match request.effect {
+                match effect {
                     Effect::Immediate => self.tab.viewer.go_to(page, top),
                     Effect::Smooth => {
                         self.tab.viewer.animate_to(page, top);
                     }
                     Effect::Present => self.tab.viewer.present_page(page),
                 }
+                Some(page.min(self.tab.viewer.page_count().saturating_sub(1)))
             }
-        }
+        };
 
-        if let (Some(before), Some(after)) = (before, self.current_spot())
-            && !matches!(request.effect, Effect::Present)
-            && !before.is_near(after)
+        if let Some(before) = before
+            && !matches!(effect, Effect::Present)
         {
-            self.tab.navigation.record(before);
+            let moved = self
+                .current_spot()
+                .is_some_and(|after| !before.is_near(after))
+                || target_page.is_some_and(|page| {
+                    self.tab.viewer.page_count() > 0
+                        && self.tab.viewer_order.source_at(page) != before.source
+                });
+            if moved {
+                self.tab.navigation.record(before);
+            }
         }
     }
 

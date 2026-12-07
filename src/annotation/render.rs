@@ -951,6 +951,11 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
             }
         }
         Shape::Highlight { quads, kind } => {
+            if *kind == TextMarkupKind::TextColor {
+                // Composited via pixel-accurate Screen optical blending directly over page
+                // tiles in `ui::viewer::widget` so white paper stays untouched.
+                return;
+            }
             if *kind == TextMarkupKind::Highlight {
                 for (rect, radius) in paths::highlight_quads_screen(quads, tf, unit_px) {
                     if rect.width < 0.5 || rect.height < 0.5 {
@@ -965,15 +970,12 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
                         continue;
                     }
                     match kind {
-                        TextMarkupKind::Highlight => unreachable!(),
+                        TextMarkupKind::Highlight | TextMarkupKind::TextColor => unreachable!(),
                         TextMarkupKind::Underline => {
                             let y = paths::text_underline_y(raw, unit_px, false);
                             let line_w = (1.35 * unit_px).max(1.0);
                             frame.stroke(
-                                &Path::line(
-                                    Point::new(raw.x, y),
-                                    Point::new(raw.x + raw.width, y),
-                                ),
+                                &Path::line(Point::new(raw.x, y), Point::new(raw.x + raw.width, y)),
                                 Stroke::default()
                                     .with_width(line_w)
                                     .with_color(stroke_color)
@@ -1005,10 +1007,7 @@ fn draw_annotation_local(frame: &mut Frame, ann: &Annotation, tf: PaperFrame) {
                             let y = raw.y + raw.height * 0.52;
                             let line_w = (1.35 * unit_px).max(1.0);
                             frame.stroke(
-                                &Path::line(
-                                    Point::new(raw.x, y),
-                                    Point::new(raw.x + raw.width, y),
-                                ),
+                                &Path::line(Point::new(raw.x, y), Point::new(raw.x + raw.width, y)),
                                 Stroke::default()
                                     .with_width(line_w)
                                     .with_color(stroke_color)
@@ -1232,10 +1231,7 @@ fn draw_sticky_note(
 
     let badge = sticky_note_badge_rect(anchor, tf);
     let shadow_offset = (0.8 * unit_px).clamp(0.6, 2.0);
-    let shadow_rect = Rectangle::new(
-        Point::new(badge.x, badge.y + shadow_offset),
-        badge.size(),
-    );
+    let shadow_rect = Rectangle::new(Point::new(badge.x, badge.y + shadow_offset), badge.size());
     let shadow_path = paths::canvas_path(|sink| paths::emit_sticky_note_badge(sink, shadow_rect));
     frame.fill(
         &shadow_path,
@@ -1312,14 +1308,9 @@ fn draw_margin_note(
 
     // 2. Comment card layout + smooth Bezier or Catmull-Rom leader curve linking highlight -> card.
     let (card, text_rect, m) = margin_note_card_layout(box_a, box_b, content, style, tf);
-    if let Some(leader) = margin_note_leader_geometry(
-        quads,
-        card,
-        control_points,
-        highlight_side,
-        box_side,
-        tf,
-    ) {
+    if let Some(leader) =
+        margin_note_leader_geometry(quads, card, control_points, highlight_side, box_side, tf)
+    {
         let path = if leader.control_points.is_empty() {
             let (c1, c2) = leader.auto_bezier_handles();
             Path::new(|b| {

@@ -1,9 +1,16 @@
 //! Floating right-click context menus for PDF text selection and annotations.
 
+use std::path::PathBuf;
+
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer;
+use iced::advanced::widget::{Operation, Tree, Widget};
+use iced::advanced::{Clipboard, Shell};
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
 use iced::widget::{button, column, container, mouse_area, row, space, text};
 use iced::{
-    Border, Center, Color, Element, Fill, Padding, Point, Rectangle, Size, Vector, border, mouse,
+    Border, Center, Color, Element, Event, Fill, Length, Padding, Point, Rectangle, Size, Vector,
+    border, mouse,
 };
 
 use crate::annotation::geometry::NormPoint;
@@ -27,6 +34,17 @@ pub const UNDERLINE_COLOR: [f32; 4] = [0.220, 0.560, 0.940, 1.0];
 pub const SQUIGGLY_COLOR: [f32; 4] = [0.910, 0.300, 0.240, 1.0];
 pub const STRIKEOUT_COLOR: [f32; 4] = [0.860, 0.240, 0.240, 1.0];
 
+/// Five high-contrast ink swatches tuned for white-paper readability via Screen blending:
+/// Crimson Red, Cobalt Blue, Emerald Green, Amber Orange, Vivid Purple.
+#[allow(dead_code)]
+pub const TEXT_COLOR_SWATCHES: [([f32; 4], &str, &str); 5] = [
+    ([0.851, 0.176, 0.125, 1.0], "红色文字", "Red Text"),
+    ([0.082, 0.369, 0.937, 1.0], "蓝色文字", "Blue Text"),
+    ([0.024, 0.463, 0.278, 1.0], "绿色文字", "Green Text"),
+    ([0.851, 0.467, 0.024, 1.0], "橙色文字", "Orange Text"),
+    ([0.486, 0.227, 0.929, 1.0], "紫色文字", "Purple Text"),
+];
+
 #[derive(Debug, Clone)]
 pub enum ContextMenu {
     TextSelection {
@@ -36,6 +54,7 @@ pub enum ContextMenu {
         anchor_slot: u32,
         anchor_top_pt: Option<f32>,
         has_overlapping_markup: bool,
+        has_overlapping_text_color: bool,
     },
     Annotation {
         window_at: Point,
@@ -70,6 +89,11 @@ pub enum ContextMenu {
     ViewerPage {
         window_at: Point,
     },
+    DocumentTitle {
+        window_at: Point,
+        path: Option<PathBuf>,
+        tab_index: Option<usize>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +104,8 @@ pub enum Action {
     AddInternalLink,
     Highlight([f32; 4]),
     ClearHighlight,
+    TextColor([f32; 4]),
+    ClearTextColor,
     Underline,
     Squiggly,
     Strikeout,
@@ -98,6 +124,8 @@ pub enum Action {
     DeleteOutline(usize),
     FitWidth,
     FitPage,
+    OpenFileLocation(PathBuf),
+    CloseFile(Option<usize>),
     Close,
 }
 
@@ -110,25 +138,17 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
         ContextMenu::TextSelection {
             window_at,
             has_overlapping_markup,
+            has_overlapping_text_color,
             ..
         } => {
-            const WIDTH: f32 = 248.0;
+            const WIDTH: f32 = 260.0;
             let rule = || {
                 container(space().height(1))
                     .width(Fill)
                     .style(move |_| theme::rule(palette))
             };
 
-            let mut swatch_row = row![
-                text(lang.pick("高亮", "Highlight"))
-                    .size(theme::TEXT_SMALL)
-                    .color(palette.text),
-                space().width(Fill),
-            ]
-            .spacing(6)
-            .align_y(Center);
-
-            for (idx, rgba) in app.highlight_colors.iter().copied().enumerate() {
+            let make_swatch_dot = |rgba: [f32; 4], action: Action, tip_text: String| {
                 let swatch_color = Color::from_rgb(rgba[0], rgba[1], rgba[2]);
                 let ring = Color {
                     a: 0.22,
@@ -138,7 +158,7 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                     .width(18)
                     .height(18)
                     .padding(0)
-                    .on_press(Message::ContextMenuAction(Action::Highlight(rgba)))
+                    .on_press(Message::ContextMenuAction(action))
                     .style(move |_, status| {
                         let hovered =
                             matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -152,62 +172,104 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                             ..button::Style::default()
                         }
                     });
+                crate::ui::tip(palette, dot, tip_text, iced::widget::tooltip::Position::Top)
+            };
+
+            let make_clear_btn = |clear_active: bool, action: Action, tip_label: &'static str| {
+                let clear_btn = button(
+                    canvas::Canvas::new(ClearSlashIcon {
+                        ring: palette.muted,
+                        slash: Color::from_rgb(0.88, 0.26, 0.24),
+                    })
+                    .width(18)
+                    .height(18),
+                )
+                .width(22)
+                .height(22)
+                .padding(2)
+                .on_press(Message::ContextMenuAction(action))
+                .style(move |_, status| {
+                    let hovered =
+                        matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    button::Style {
+                        background: Some(
+                            if hovered {
+                                palette.hover
+                            } else {
+                                Color::TRANSPARENT
+                            }
+                            .into(),
+                        ),
+                        border: Border {
+                            color: if clear_active || hovered {
+                                palette.accent
+                            } else {
+                                Color::TRANSPARENT
+                            },
+                            width: if clear_active || hovered { 1.25 } else { 0.0 },
+                            radius: border::radius(6.0),
+                        },
+                        ..button::Style::default()
+                    }
+                });
+                crate::ui::tip(
+                    palette,
+                    clear_btn,
+                    tip_label,
+                    iced::widget::tooltip::Position::Top,
+                )
+            };
+
+            let mut swatch_row = row![
+                text(lang.pick("高亮", "Highlight"))
+                    .size(theme::TEXT_SMALL)
+                    .color(palette.text),
+                space().width(Fill),
+            ]
+            .spacing(6)
+            .align_y(Center);
+
+            for (idx, rgba) in app.highlight_colors.iter().copied().enumerate() {
                 let tip_text = match lang {
                     crate::i18n::Language::Zh => format!("高亮色 {}", idx + 1),
                     crate::i18n::Language::En => format!("Highlight {}", idx + 1),
                 };
-                swatch_row = swatch_row.push(crate::ui::tip(
-                    palette,
-                    dot,
+                swatch_row =
+                    swatch_row.push(make_swatch_dot(rgba, Action::Highlight(rgba), tip_text));
+            }
+            swatch_row = swatch_row.push(make_clear_btn(
+                *has_overlapping_markup,
+                Action::ClearHighlight,
+                lang.pick("清除高亮", "Clear Highlight"),
+            ));
+            let highlight_row = container(swatch_row).padding([5, 9]).width(Fill);
+
+            let mut text_color_swatches = row![
+                text(lang.pick("文字颜色", "Text Color"))
+                    .size(theme::TEXT_SMALL)
+                    .color(palette.text),
+                space().width(Fill),
+            ]
+            .spacing(6)
+            .align_y(Center);
+
+            for (idx, rgba) in app.text_colors.iter().copied().enumerate() {
+                let tip_text = match lang {
+                    crate::i18n::Language::Zh => format!("文字颜色 {}", idx + 1),
+                    crate::i18n::Language::En => format!("Text Color {}", idx + 1),
+                };
+                text_color_swatches = text_color_swatches.push(make_swatch_dot(
+                    rgba,
+                    Action::TextColor(rgba),
                     tip_text,
-                    iced::widget::tooltip::Position::Top,
                 ));
             }
-
-            let clear_active = *has_overlapping_markup;
-            let clear_btn = button(
-                canvas::Canvas::new(ClearSlashIcon {
-                    ring: palette.muted,
-                    slash: Color::from_rgb(0.88, 0.26, 0.24),
-                })
-                .width(18)
-                .height(18),
-            )
-            .width(22)
-            .height(22)
-            .padding(2)
-            .on_press(Message::ContextMenuAction(Action::ClearHighlight))
-            .style(move |_, status| {
-                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style {
-                    background: Some(
-                        if hovered {
-                            palette.hover
-                        } else {
-                            Color::TRANSPARENT
-                        }
-                        .into(),
-                    ),
-                    border: Border {
-                        color: if clear_active || hovered {
-                            palette.accent
-                        } else {
-                            Color::TRANSPARENT
-                        },
-                        width: if clear_active || hovered { 1.25 } else { 0.0 },
-                        radius: border::radius(6.0),
-                    },
-                    ..button::Style::default()
-                }
-            });
-            swatch_row = swatch_row.push(crate::ui::tip(
-                palette,
-                clear_btn,
-                lang.pick("清除高亮", "Clear Highlight"),
-                iced::widget::tooltip::Position::Top,
+            text_color_swatches = text_color_swatches.push(make_clear_btn(
+                *has_overlapping_text_color,
+                Action::ClearTextColor,
+                lang.pick("恢复原文字颜色", "Reset Text Color"),
             ));
-
-            let highlight_row = container(swatch_row).padding([5, 9]).width(Fill);
+            let text_color_row = container(text_color_swatches).padding([5, 9]).width(Fill);
 
             let items = column![
                 row_action(
@@ -230,6 +292,7 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                     palette,
                 ),
                 highlight_row,
+                text_color_row,
                 row_action(
                     lang.pick("下划线", "Underline"),
                     "",
@@ -269,7 +332,7 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                 .padding(6)
                 .style(move |_| theme::popover(palette))
                 .into();
-            (*window_at, WIDTH + 12.0, 326.0, card)
+            (*window_at, WIDTH + 12.0, 358.0, card)
         }
         ContextMenu::StickyNote { window_at, .. } => {
             const WIDTH: f32 = 188.0;
@@ -542,6 +605,34 @@ pub fn view<'a>(app: &'a App, menu: &'a ContextMenu, window_size: Size) -> Eleme
                 .into();
             (*window_at, WIDTH + 12.0, 114.0, card)
         }
+        ContextMenu::DocumentTitle {
+            window_at,
+            path,
+            tab_index,
+        } => {
+            const WIDTH: f32 = 176.0;
+            let items = column![
+                row_action(
+                    lang.pick("打开文件位置", "Open File Location"),
+                    "",
+                    path.clone().map(Action::OpenFileLocation),
+                    palette,
+                ),
+                row_action(
+                    lang.pick("关闭文件", "Close File"),
+                    "Ctrl+W",
+                    Some(Action::CloseFile(*tab_index)),
+                    palette,
+                ),
+            ]
+            .spacing(2)
+            .width(WIDTH);
+            let card = container(items)
+                .padding(6)
+                .style(move |_| theme::popover(palette))
+                .into();
+            (*window_at, WIDTH + 12.0, 76.0, card)
+        }
     };
 
     const MARGIN: f32 = 8.0;
@@ -670,5 +761,149 @@ impl canvas::Program<Message> for ClearSlashIcon {
             Stroke::default().with_color(self.slash).with_width(1.5),
         );
         vec![frame.into_geometry()]
+    }
+}
+
+/// Transparent wrapper that invokes `on_right_click(window_at)` on secondary
+/// mouse press without interfering with left-clicks, dragging, or double-clicks.
+pub fn right_click_area<'a>(
+    content: impl Into<Element<'a, Message>>,
+    on_right_click: impl Fn(Point) -> Message + 'a,
+) -> Element<'a, Message> {
+    Element::new(RightClickArea {
+        content: content.into(),
+        on_right_click: Box::new(on_right_click),
+    })
+}
+
+struct RightClickArea<'a> {
+    content: Element<'a, Message>,
+    on_right_click: Box<dyn Fn(Point) -> Message + 'a>,
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for RightClickArea<'_> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        if shell.is_event_captured() {
+            return;
+        }
+        if matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
+        ) && let Some(pos) = cursor.position()
+            && layout.bounds().contains(pos)
+        {
+            shell.publish((self.on_right_click)(pos));
+            shell.capture_event();
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
     }
 }

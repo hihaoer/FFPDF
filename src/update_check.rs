@@ -103,7 +103,11 @@ pub fn check_latest_release(lang: Language) -> UpdateCheckState {
     parse_release_json(&output.stdout, CURRENT_VERSION, lang)
 }
 
-pub fn parse_release_json(json_bytes: &[u8], current_version: &str, lang: Language) -> UpdateCheckState {
+pub fn parse_release_json(
+    json_bytes: &[u8],
+    current_version: &str,
+    lang: Language,
+) -> UpdateCheckState {
     let Ok(release) = serde_json::from_slice::<GithubRelease>(json_bytes) else {
         return UpdateCheckState::Failed(
             lang.pick(
@@ -246,7 +250,9 @@ mod tests {
                     assert_eq!(asset_name.as_deref(), Some("FFPDF_v1.1.0_win64.zip"));
                     assert_eq!(
                         download_url.as_deref(),
-                        Some("https://github.com/hihaoer/FFPDF/releases/download/v1.1.0/FFPDF_v1.1.0_win64.zip")
+                        Some(
+                            "https://github.com/hihaoer/FFPDF/releases/download/v1.1.0/FFPDF_v1.1.0_win64.zip"
+                        )
                     );
                 }
             }

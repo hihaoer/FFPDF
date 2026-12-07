@@ -266,7 +266,8 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
         (top + editor_height_px + BAR_GAP).min((size.height - BAR_H - 8.0).max(8.0))
     };
 
-    let format_bar = inline_text_format_bar(palette, lang, edit.style.font_family, edit.style.font_size);
+    let format_bar =
+        inline_text_format_bar(palette, lang, edit.style.font_family, edit.style.font_size);
     let bar_layer = container(format_bar)
         .width(Fill)
         .height(Fill)
@@ -279,7 +280,12 @@ pub fn text_editor_overlay<'a>(app: &'a App, size: Size) -> Option<Element<'a, M
             bottom: 0.0,
         });
 
-    Some(stack![editor_layer, bar_layer].width(Fill).height(Fill).into())
+    Some(
+        stack![editor_layer, bar_layer]
+            .width(Fill)
+            .height(Fill)
+            .into(),
+    )
 }
 
 /// Renders an Adobe Acrobat-style floating sticky-note editor card anchored next
@@ -336,8 +342,10 @@ fn sticky_note_editor_overlay<'a>(
     } else {
         (size.width - CARD_W - 12.0).max(12.0)
     };
-    let top = badge_top
-        .clamp(insets.top + 8.0, (size.height - total_h - 12.0).max(insets.top + 8.0));
+    let top = badge_top.clamp(
+        insets.top + 8.0,
+        (size.height - total_h - 12.0).max(insets.top + 8.0),
+    );
 
     let accent = rgba_to_color(edit.style.color);
     let header_bg = Color::from_rgba(
@@ -356,9 +364,11 @@ fn sticky_note_editor_overlay<'a>(
     let dark_ink = Color::from_rgb(0.14, 0.15, 0.17);
     let muted_ink = Color::from_rgba(0.28, 0.26, 0.22, 0.72);
 
-    let font_picker = pick_list(available_font_choices(), Some(edit.style.font_family), |family| {
-        Message::Annotation(AnnotationMessage::SetFontFamily(family))
-    })
+    let font_picker = pick_list(
+        available_font_choices(),
+        Some(edit.style.font_family),
+        |family| Message::Annotation(AnnotationMessage::SetFontFamily(family)),
+    )
     .text_size(11.0)
     .padding([2, 6])
     .width(108.0)
@@ -500,8 +510,8 @@ fn sticky_note_editor_overlay<'a>(
         ..container::Style::default()
     });
 
-    let card = container(column![header, field, footer].width(CARD_W))
-        .style(move |_| container::Style {
+    let card =
+        container(column![header, field, footer].width(CARD_W)).style(move |_| container::Style {
             background: Some(body_bg.into()),
             border: Border {
                 color: card_border,
@@ -573,7 +583,10 @@ pub fn hover_overlays<'a>(app: &'a App, size: Size) -> Option<Element<'a, Messag
                     allow_bubble_pills: false,
                 },
             );
-            (layout.size.width.clamp(110.0, inner_max_w), layout.size.height.clamp(20.0, 260.0))
+            (
+                layout.size.width.clamp(110.0, inner_max_w),
+                layout.size.height.clamp(20.0, 260.0),
+            )
         } else {
             let sz = super::model::measure_plain_text_px_with_font(
                 content_str,
@@ -583,7 +596,10 @@ pub fn hover_overlays<'a>(app: &'a App, size: Size) -> Option<Element<'a, Messag
                 1.8,
                 hovered.style.font_family,
             );
-            (sz.width.clamp(110.0, inner_max_w), sz.height.clamp(20.0, 260.0))
+            (
+                sz.width.clamp(110.0, inner_max_w),
+                sz.height.clamp(20.0, 260.0),
+            )
         };
 
         let card_w = (content_w + PAD_X * 2.0).clamp(168.0, MAX_W);
@@ -603,8 +619,10 @@ pub fn hover_overlays<'a>(app: &'a App, size: Size) -> Option<Element<'a, Messag
         } else {
             (size.width - card_w - 12.0).max(12.0)
         };
-        let top = badge_top
-            .clamp(insets.top + 8.0, (size.height - card_h - 12.0).max(insets.top + 8.0));
+        let top = badge_top.clamp(
+            insets.top + 8.0,
+            (size.height - card_h - 12.0).max(insets.top + 8.0),
+        );
 
         let accent = rgba_to_color(hovered.style.color);
         let header_bg = Color::from_rgba(
@@ -677,21 +695,22 @@ pub fn hover_overlays<'a>(app: &'a App, size: Size) -> Option<Element<'a, Messag
         .width(Fill)
         .padding([0, 10]);
 
-        let card = container(column![header, preview_body, footer, space().height(6)].width(card_w))
-            .style(move |_| container::Style {
-                background: Some(body_bg.into()),
-                border: Border {
-                    color: card_border,
-                    width: 1.0,
-                    radius: border::radius(10.0),
-                },
-                shadow: iced::Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.18),
-                    offset: Vector::new(0.0, 5.0),
-                    blur_radius: 14.0,
-                },
-                ..container::Style::default()
-            });
+        let card =
+            container(column![header, preview_body, footer, space().height(6)].width(card_w))
+                .style(move |_| container::Style {
+                    background: Some(body_bg.into()),
+                    border: Border {
+                        color: card_border,
+                        width: 1.0,
+                        radius: border::radius(10.0),
+                    },
+                    shadow: iced::Shadow {
+                        color: Color::from_rgba(0.0, 0.0, 0.0, 0.18),
+                        offset: Vector::new(0.0, 5.0),
+                        blur_radius: 14.0,
+                    },
+                    ..container::Style::default()
+                });
 
         return Some(
             container(card)
@@ -724,9 +743,7 @@ pub fn hover_overlays<'a>(app: &'a App, size: Size) -> Option<Element<'a, Messag
                 crate::i18n::Language::Zh => format!("跳转至 第 {p} 页"),
                 crate::i18n::Language::En => format!("Jump to Page {p}"),
             },
-            (None, _) => lang
-                .pick("目标页已移除", "Target page removed")
-                .to_string(),
+            (None, _) => lang.pick("目标页已移除", "Target page removed").to_string(),
         };
         let est_w = (label.chars().count() as f32 * 8.5 + 24.0).clamp(110.0, 320.0);
         let anchor_x = insets.left + link.anchor_screen.x;
@@ -738,13 +755,9 @@ pub fn hover_overlays<'a>(app: &'a App, size: Size) -> Option<Element<'a, Messag
             (anchor_y - 36.0).max(insets.top + 8.0)
         };
 
-        let pill = container(
-            text(label)
-                .size(11.5)
-                .color(palette.text),
-        )
-        .padding([5, 11])
-        .style(move |_| theme::solid_capsule(palette));
+        let pill = container(text(label).size(11.5).color(palette.text))
+            .padding([5, 11])
+            .style(move |_| theme::solid_capsule(palette));
 
         return Some(
             container(pill)
@@ -1220,9 +1233,11 @@ fn property_popover<'a>(app: &'a App) -> Element<'a, Message> {
             text(lang.pick("字体", "Font"))
                 .size(11)
                 .color(palette.muted),
-            pick_list(available_font_choices(), Some(style.font_family), |family| {
-                Message::Annotation(AnnotationMessage::SetFontFamily(family))
-            })
+            pick_list(
+                available_font_choices(),
+                Some(style.font_family),
+                |family| { Message::Annotation(AnnotationMessage::SetFontFamily(family)) }
+            )
             .text_size(12)
             .padding([4, 8])
             .width(Fill)

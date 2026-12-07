@@ -24,6 +24,16 @@ pub const DEFAULT_HIGHLIGHT_COLORS: [[f32; 4]; 5] = [
     [0.988, 0.647, 0.647, 1.0],
 ];
 
+/// Default 5 high-contrast text-recolor preset swatches (Crimson Red, Cobalt Blue,
+/// Emerald Green, Amber Orange, Vivid Purple).
+pub const DEFAULT_TEXT_COLORS: [[f32; 4]; 5] = [
+    [0.851, 0.176, 0.125, 1.0],
+    [0.082, 0.369, 0.937, 1.0],
+    [0.024, 0.463, 0.278, 1.0],
+    [0.851, 0.467, 0.024, 1.0],
+    [0.486, 0.227, 0.929, 1.0],
+];
+
 /// PDF page font rendering preference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -67,6 +77,17 @@ pub enum TabBarMode {
     DropdownLimit,
     /// Classic inline tab strip (original layout).
     ClassicInline,
+}
+
+/// Page scrolling physics mode in the reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScrollMode {
+    /// Default: critically damped spring inertia and smooth page jump transitions.
+    #[default]
+    Smooth,
+    /// Standard PDF reader behavior: immediate scrolling with no inertia buffer.
+    Direct,
 }
 
 /// Default initial window size when no previous window geometry is saved.
@@ -132,6 +153,8 @@ pub struct HiddenPreferences {
     pub margin_note_expand_mode: MarginNoteExpandMode,
     /// Multi-PDF top tab bar display mode (default: `TabBarMode::DropdownLimit`).
     pub tab_bar_mode: TabBarMode,
+    /// Page scrolling physics mode (default: `ScrollMode::Smooth`).
+    pub scroll_mode: ScrollMode,
 }
 
 /// Strategy for widening the page when adding a new margin note.
@@ -546,8 +569,8 @@ fn write_hidden_preferences(path: &Path, prefs: HiddenPreferences) -> io::Result
     write_json_file(path, &prefs)
 }
 
-fn sanitize_highlight_colors(mut colors: [[f32; 4]; 5]) -> [[f32; 4]; 5] {
-    for (slot, default) in colors.iter_mut().zip(DEFAULT_HIGHLIGHT_COLORS) {
+fn sanitize_preset_colors(mut colors: [[f32; 4]; 5], defaults: [[f32; 4]; 5]) -> [[f32; 4]; 5] {
+    for (slot, default) in colors.iter_mut().zip(defaults) {
         if slot.iter().take(3).any(|c| !c.is_finite()) {
             *slot = default;
         } else {
@@ -572,11 +595,33 @@ pub fn save_highlight_colors(colors: &[[f32; 4]; 5]) -> io::Result<()> {
 }
 
 fn read_highlight_colors(path: &Path) -> Option<[[f32; 4]; 5]> {
-    read_json_file::<[[f32; 4]; 5]>(path).map(sanitize_highlight_colors)
+    read_json_file::<[[f32; 4]; 5]>(path)
+        .map(|colors| sanitize_preset_colors(colors, DEFAULT_HIGHLIGHT_COLORS))
 }
 
 fn write_highlight_colors(path: &Path, colors: &[[f32; 4]; 5]) -> io::Result<()> {
-    let cleaned = sanitize_highlight_colors(*colors);
+    let cleaned = sanitize_preset_colors(*colors, DEFAULT_HIGHLIGHT_COLORS);
+    write_json_file(path, &cleaned)
+}
+
+pub fn load_text_colors() -> [[f32; 4]; 5] {
+    config_path("text_colors.json")
+        .ok()
+        .and_then(|path| read_text_colors(&path))
+        .unwrap_or(DEFAULT_TEXT_COLORS)
+}
+
+pub fn save_text_colors(colors: &[[f32; 4]; 5]) -> io::Result<()> {
+    write_text_colors(&config_path("text_colors.json")?, colors)
+}
+
+fn read_text_colors(path: &Path) -> Option<[[f32; 4]; 5]> {
+    read_json_file::<[[f32; 4]; 5]>(path)
+        .map(|colors| sanitize_preset_colors(colors, DEFAULT_TEXT_COLORS))
+}
+
+fn write_text_colors(path: &Path, colors: &[[f32; 4]; 5]) -> io::Result<()> {
+    let cleaned = sanitize_preset_colors(*colors, DEFAULT_TEXT_COLORS);
     write_json_file(path, &cleaned)
 }
 
@@ -920,6 +965,15 @@ mod tests {
         let loaded = super::read_highlight_colors(&path).unwrap();
         assert_eq!(loaded[0], [0.1, 0.5, 0.9, 1.0]);
         assert_eq!(loaded[1], super::DEFAULT_HIGHLIGHT_COLORS[1]);
+
+        let text_path = root.join("text_colors.json");
+        let mut custom_text = super::DEFAULT_TEXT_COLORS;
+        custom_text[0] = [0.2, 0.4, 0.8, 0.5];
+        custom_text[2] = [f32::INFINITY, 0.1, 0.2, 1.0];
+        super::write_text_colors(&text_path, &custom_text).unwrap();
+        let loaded_text = super::read_text_colors(&text_path).unwrap();
+        assert_eq!(loaded_text[0], [0.2, 0.4, 0.8, 1.0]);
+        assert_eq!(loaded_text[2], super::DEFAULT_TEXT_COLORS[2]);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

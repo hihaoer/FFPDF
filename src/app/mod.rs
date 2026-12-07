@@ -43,7 +43,7 @@ use crate::engine::{self, DocInfo, JobKind, Target, print};
 use crate::i18n::Language;
 use crate::motion::{Motion, Tween};
 use crate::preferences::{
-    AccentStyle, FontRendering, HiddenPreferences, TabBarMode, ThemeMode, WheelBehavior,
+    AccentStyle, FontRendering, HiddenPreferences, ScrollMode, TabBarMode, ThemeMode, WheelBehavior,
 };
 use crate::trace;
 use crate::ui::order::{EditHistory, EditState, PageOrder};
@@ -126,6 +126,12 @@ pub struct App {
     pub highlight_editor_slot: Option<usize>,
     pub highlight_editor_hex: String,
     pub highlight_editor_hue: Option<f32>,
+    /// User-configurable 5 default text-recolor presets shown in text selection context menu.
+    pub text_colors: [[f32; 4]; 5],
+    /// Currently expanded text-color swatch index (`0..5`) in Settings dialog.
+    pub text_color_editor_slot: Option<usize>,
+    pub text_color_editor_hex: String,
+    pub text_color_editor_hue: Option<f32>,
     /// Active screen pixel eyedropper state.
     pub eyedropper: Option<EyedropperState>,
     /// Active target-picking state for adding or retargeting an in-document link.
@@ -224,6 +230,7 @@ impl App {
         let palette = resolve_palette(theme_mode, system_theme_light, chrome_style, hidden.accent);
         let mut viewer = Viewer::default();
         viewer.set_wheel_zoom_default(hidden.wheel_behavior == WheelBehavior::Zoom);
+        viewer.set_smooth_scroll(hidden.scroll_mode == ScrollMode::Smooth);
         let demo_tabs = if options.demo_tabs {
             vec![
                 tabs::TabSlot::demo("未命名.pdf", false),
@@ -335,6 +342,14 @@ impl App {
             highlight_editor_slot: None,
             highlight_editor_hex: String::new(),
             highlight_editor_hue: None,
+            text_colors: if cfg!(test) {
+                crate::preferences::DEFAULT_TEXT_COLORS
+            } else {
+                crate::preferences::load_text_colors()
+            },
+            text_color_editor_slot: None,
+            text_color_editor_hex: String::new(),
+            text_color_editor_hue: None,
             eyedropper: None,
             pending_link_pick: None,
             hovered_sticky: None,

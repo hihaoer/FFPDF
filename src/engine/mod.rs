@@ -410,7 +410,10 @@ pub(crate) enum ImportSource {
         height_pt: f32,
         count: u32,
     },
-    ClonePage { source: u32, rotation: u8 },
+    ClonePage {
+        source: u32,
+        rotation: u8,
+    },
 }
 
 #[derive(Debug, Clone)]

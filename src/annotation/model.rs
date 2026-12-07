@@ -545,6 +545,9 @@ pub enum TextMarkupKind {
     Underline,
     Squiggly,
     Strikeout,
+    /// Lossless PDF text recoloring via Screen optical blending (white paper
+    /// stays transparent while dark glyphs take on the chosen color).
+    TextColor,
 }
 
 /// Geometry of a single vector annotation stored in unrotated page-normalized space.

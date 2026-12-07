@@ -250,7 +250,9 @@ impl App {
                 search,
                 matches,
             } if Some(doc) == current && search == self.tab.find.id => {
+                let before = self.current_spot();
                 self.tab.viewer.add_matches(matches);
+                self.record_navigation_if_moved(before);
             }
             engine::Event::SearchDone {
                 doc,
@@ -260,7 +262,9 @@ impl App {
                 trace::note(|| format!("search done: {} matches", self.tab.viewer.match_count()));
                 self.tab.find.searching = false;
                 self.tab.find.capped = capped;
+                let before = self.current_spot();
                 self.tab.viewer.finish_search();
+                self.record_navigation_if_moved(before);
             }
             engine::Event::Tile { .. }
             | engine::Event::Thumbnail { .. }
@@ -927,12 +931,14 @@ impl App {
                 if let Some(source) = self.tab.organizer.focused()
                     && self.viewer_slot(source).is_some()
                 {
+                    let before = self.current_spot();
                     self.set_view(ViewMode::Reader);
                     self.navigate(navigation::Request {
                         destination: navigation::Destination::Source(source),
                         effect: navigation::Effect::Immediate,
                         record: false,
                     });
+                    self.record_navigation_if_moved(before);
                 }
             }
             _ => {}

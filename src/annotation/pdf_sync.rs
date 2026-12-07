@@ -230,10 +230,7 @@ fn is_managed_creator(creator: Option<&str>) -> bool {
     matches!(creator, Some(FFPDF_CREATOR | LEGACY_FOLIO_CREATOR))
 }
 
-fn strip_managed_annotations_from_page(
-    document: &mut PdfDocument,
-    page_idx: PdfPageIndex,
-) -> bool {
+fn strip_managed_annotations_from_page(document: &mut PdfDocument, page_idx: PdfPageIndex) -> bool {
     let Ok(mut page) = document.pages_mut().get(page_idx) else {
         return false;
     };
@@ -541,7 +538,10 @@ fn ensure_acroform_fonts(doc: &mut LopdfDoc) -> Result<SharedPdfFonts, String> {
     type0.set("Subtype", Object::Name(b"Type0".to_vec()));
     type0.set("BaseFont", Object::Name(b"STSong-Light".to_vec()));
     type0.set("Encoding", Object::Name(b"UniGB-UTF16-H".to_vec()));
-    type0.set("DescendantFonts", Object::Array(vec![Object::Reference(cid_id)]));
+    type0.set(
+        "DescendantFonts",
+        Object::Array(vec![Object::Reference(cid_id)]),
+    );
     doc.objects.insert(cjk_id, Object::Dictionary(type0));
 
     // Merge into `/Catalog -> /AcroForm -> /DR -> /Font` without clobbering existing fields.
@@ -843,7 +843,10 @@ fn update_embedded_index_attachment(
         .ok()
         .and_then(|c| c.get(b"Names").ok().cloned());
     let (names_id_opt, mut names_dict) = match existing_names_obj {
-        Some(Object::Reference(id)) => (Some(id), doc.get_dictionary(id).cloned().unwrap_or_default()),
+        Some(Object::Reference(id)) => (
+            Some(id),
+            doc.get_dictionary(id).cloned().unwrap_or_default(),
+        ),
         Some(Object::Dictionary(d)) => (None, d),
         _ => (None, Dictionary::new()),
     };
@@ -865,8 +868,10 @@ fn update_embedded_index_attachment(
         sdict.set("Type", Object::Name(b"EmbeddedFile".to_vec()));
         sdict.set("Subtype", Object::Name(b"application#2Fjson".to_vec()));
         sdict.set("Params", Object::Dictionary(params));
-        doc.objects
-            .insert(stream_id, Object::Stream(Stream::new(sdict, bytes.to_vec())));
+        doc.objects.insert(
+            stream_id,
+            Object::Stream(Stream::new(sdict, bytes.to_vec())),
+        );
 
         let mut ef = Dictionary::new();
         ef.set("F", Object::Reference(stream_id));
@@ -884,7 +889,8 @@ fn update_embedded_index_attachment(
         );
         filespec.set("UF", encode_pdf_text_string(FFPDF_INDEX_ATTACHMENT));
         filespec.set("EF", Object::Dictionary(ef));
-        doc.objects.insert(filespec_id, Object::Dictionary(filespec));
+        doc.objects
+            .insert(filespec_id, Object::Dictionary(filespec));
 
         pairs.push((
             FFPDF_INDEX_ATTACHMENT.to_owned(),
@@ -941,7 +947,11 @@ fn collect_name_tree_pairs(doc: &LopdfDoc, node_obj: &Object, out: &mut Vec<(Str
     if let Ok(names_obj) = dict.get(b"Names") {
         let arr = match names_obj {
             Object::Array(a) => Some(a.as_slice()),
-            Object::Reference(id) => doc.get_object(*id).ok().and_then(|o| o.as_array().ok()).map(Vec::as_slice),
+            Object::Reference(id) => doc
+                .get_object(*id)
+                .ok()
+                .and_then(|o| o.as_array().ok())
+                .map(Vec::as_slice),
             _ => None,
         };
         if let Some(arr) = arr {
@@ -955,7 +965,11 @@ fn collect_name_tree_pairs(doc: &LopdfDoc, node_obj: &Object, out: &mut Vec<(Str
     if let Ok(kids_obj) = dict.get(b"Kids") {
         let kids = match kids_obj {
             Object::Array(a) => Some(a.clone()),
-            Object::Reference(id) => doc.get_object(*id).ok().and_then(|o| o.as_array().ok()).cloned(),
+            Object::Reference(id) => doc
+                .get_object(*id)
+                .ok()
+                .and_then(|o| o.as_array().ok())
+                .cloned(),
             _ => None,
         };
         if let Some(kids) = kids {
@@ -977,9 +991,8 @@ struct PdfPathWriter {
 
 impl PdfPathWriter {
     fn new(basis: PagePdfBasis, rot: Option<(Point, f32)>) -> Self {
-        let rot = rot.and_then(|(c, angle)| {
-            (angle.abs() > 1e-5).then(|| (c, angle.cos(), angle.sin()))
-        });
+        let rot =
+            rot.and_then(|(c, angle)| (angle.abs() > 1e-5).then(|| (c, angle.cos(), angle.sin())));
         Self {
             basis,
             rot,
@@ -1046,7 +1059,11 @@ impl PathSink for PdfPathWriter {
 
 /// Computes tight visual-space bounds (in 72 DPI PDF points) for `ann` with
 /// generous stroke/cap/shadow padding so `/Rect` & `/AP /BBox` never clip.
-fn annotation_visual_rect(ann: &Annotation, pt_tf: PaperFrame, page_points: Size) -> Option<Rectangle> {
+fn annotation_visual_rect(
+    ann: &Annotation,
+    pt_tf: PaperFrame,
+    page_points: Size,
+) -> Option<Rectangle> {
     let bounds = ann.rotated_visual_bounds(pt_tf, page_points);
     let tl = pt_tf.vis_to_screen(VisPoint::new(bounds.x0, bounds.y0));
     let br = pt_tf.vis_to_screen(VisPoint::new(bounds.x1, bounds.y1));
@@ -1257,7 +1274,10 @@ fn build_native_annotation_object(
             PDF_ANNOT_FLAG_HIDDEN
         }),
     );
-    dict.set("CA", Object::Real(f64::from(style.opacity.clamp(0.05, 1.0))));
+    dict.set(
+        "CA",
+        Object::Real(f64::from(style.opacity.clamp(0.05, 1.0))),
+    );
 
     // Build pure-vector `/AP << /N <form_xobj> >>` alongside standard native metadata.
     let ap_id = build_vector_appearance_stream(doc, ann, basis, pt_tf, pdf_rect, fonts)?;
@@ -1268,7 +1288,7 @@ fn build_native_annotation_object(
     match &ann.shape {
         Shape::Highlight { quads, kind } => {
             let subtype: &[u8] = match kind {
-                TextMarkupKind::Highlight => b"Highlight",
+                TextMarkupKind::Highlight | TextMarkupKind::TextColor => b"Highlight",
                 TextMarkupKind::Underline => b"Underline",
                 TextMarkupKind::Squiggly => b"Squiggly",
                 TextMarkupKind::Strikeout => b"StrikeOut",
@@ -1331,13 +1351,9 @@ fn build_native_annotation_object(
                 pt_tf,
             ) {
                 let p0 = basis.visual_to_pdf(leader.start.x, leader.start.y);
-                let mid = leader
-                    .control_points
-                    .first()
-                    .copied()
-                    .unwrap_or_else(|| {
-                        Point::new((leader.start.x + leader.end.x) * 0.5, leader.end.y)
-                    });
+                let mid = leader.control_points.first().copied().unwrap_or_else(|| {
+                    Point::new((leader.start.x + leader.end.x) * 0.5, leader.end.y)
+                });
                 let p1 = basis.visual_to_pdf(mid.x, mid.y);
                 let p2 = basis.visual_to_pdf(leader.end.x, leader.end.y);
                 dict.set(
@@ -1572,13 +1588,11 @@ fn populate_freetext_metadata(
     dict.set("Subtype", Object::Name(b"FreeText".to_vec()));
     dict.set(
         "IT",
-        Object::Name(
-            if is_callout {
-                b"FreeTextCallout".to_vec()
-            } else {
-                b"FreeText".to_vec()
-            },
-        ),
+        Object::Name(if is_callout {
+            b"FreeTextCallout".to_vec()
+        } else {
+            b"FreeText".to_vec()
+        }),
     );
     dict.set(
         "Subj",
@@ -1590,9 +1604,7 @@ fn populate_freetext_metadata(
     let da = format!("{r:.3} {g:.3} {b:.3} rg /{pdf_font} {font_size:.1} Tf");
     dict.set("DA", Object::String(da.into_bytes(), StringFormat::Literal));
 
-    let ds = format!(
-        "font: {css_font} {font_size:.1}pt; text-align:left; color:{hex}"
-    );
+    let ds = format!("font: {css_font} {font_size:.1}pt; text-align:left; color:{hex}");
     dict.set("DS", Object::String(ds.into_bytes(), StringFormat::Literal));
     dict.set(
         "RC",
@@ -1753,6 +1765,26 @@ fn build_vector_appearance_stream(
                     stream.push_str(&pw.finish());
                     stream.push_str("S Q\n");
                 }
+                TextMarkupKind::TextColor => {
+                    let mut gs = Dictionary::new();
+                    gs.set("Type", Object::Name(b"ExtGState".to_vec()));
+                    gs.set("ca", Object::Real(f64::from(op)));
+                    gs.set("CA", Object::Real(f64::from(op)));
+                    gs.set("BM", Object::Name(b"Screen".to_vec()));
+                    ext_gstates.set("GS_SCREEN", Object::Dictionary(gs));
+
+                    let _ = writeln!(stream, "q /GS_SCREEN gs {r:.3} {g:.3} {b:.3} rg");
+                    let mut pw = PdfPathWriter::new(basis, None);
+                    for &(qa, qb) in quads {
+                        let raw = paths::text_markup_rect_screen(qa, qb, pt_tf);
+                        if raw.width < 0.5 || raw.height < 0.5 {
+                            continue;
+                        }
+                        paths::emit_rounded_rect(&mut pw, raw, 0.0);
+                    }
+                    stream.push_str(&pw.finish());
+                    stream.push_str("f Q\n");
+                }
             }
         }
         Shape::Rect { a, b } => {
@@ -1771,13 +1803,7 @@ fn build_vector_appearance_stream(
                 paths::emit_rounded_rect(&mut pw, rect, 0.0);
             }
             let path_ops = pw.finish();
-            emit_fill_and_stroke(
-                &mut stream,
-                &mut ext_gstates,
-                &path_ops,
-                style,
-                true,
-            );
+            emit_fill_and_stroke(&mut stream, &mut ext_gstates, &path_ops, style, true);
         }
         Shape::Ellipse { a, b } => {
             let p0 = pt_tf.norm_to_screen(*a);
@@ -1789,13 +1815,7 @@ fn build_vector_appearance_stream(
             let mut pw = PdfPathWriter::new(basis, rot_info);
             paths::emit_ellipse(&mut pw, cx, cy, rx, ry);
             let path_ops = pw.finish();
-            emit_fill_and_stroke(
-                &mut stream,
-                &mut ext_gstates,
-                &path_ops,
-                style,
-                true,
-            );
+            emit_fill_and_stroke(&mut stream, &mut ext_gstates, &path_ops, style, true);
         }
         Shape::Line {
             start,
@@ -1810,13 +1830,7 @@ fn build_vector_appearance_stream(
                 paths::emit_catmull_rom(&mut pw, &pts, false);
             }
             let path_ops = pw.finish();
-            emit_fill_and_stroke(
-                &mut stream,
-                &mut ext_gstates,
-                &path_ops,
-                style,
-                false,
-            );
+            emit_fill_and_stroke(&mut stream, &mut ext_gstates, &path_ops, style, false);
         }
         Shape::Arrow {
             start,
@@ -1833,8 +1847,7 @@ fn build_vector_appearance_stream(
                 let lw = style.stroke_width.max(0.75);
                 let start_m =
                     paths::endpoint_cap_metrics(style.start_cap, lw, 1.0, tangents.total_len);
-                let end_m =
-                    paths::endpoint_cap_metrics(style.end_cap, lw, 1.0, tangents.total_len);
+                let end_m = paths::endpoint_cap_metrics(style.end_cap, lw, 1.0, tangents.total_len);
                 let trimmed = paths::trim_polyline_ends(
                     &sampled,
                     start_m.map_or(0.0, |m| m.shaft_trim),
@@ -1894,40 +1907,24 @@ fn build_vector_appearance_stream(
             let mut pw = PdfPathWriter::new(basis, rot_info);
             paths::emit_polyline(&mut pw, &screen_pts, *closed);
             let path_ops = pw.finish();
-            emit_fill_and_stroke(
-                &mut stream,
-                &mut ext_gstates,
-                &path_ops,
-                style,
-                *closed,
-            );
+            emit_fill_and_stroke(&mut stream, &mut ext_gstates, &path_ops, style, *closed);
         }
         Shape::Curve { points, closed } => {
             let screen_pts: Vec<Point> = points.iter().map(|p| pt_tf.norm_to_screen(*p)).collect();
             let mut pw = PdfPathWriter::new(basis, rot_info);
             paths::emit_catmull_rom(&mut pw, &screen_pts, *closed);
             let path_ops = pw.finish();
-            emit_fill_and_stroke(
-                &mut stream,
-                &mut ext_gstates,
-                &path_ops,
-                style,
-                *closed,
-            );
+            emit_fill_and_stroke(&mut stream, &mut ext_gstates, &path_ops, style, *closed);
         }
         Shape::Freehand { points } => {
-            let screen_pts: Vec<Point> =
-                points.iter().map(|(p, _)| pt_tf.norm_to_screen(*p)).collect();
+            let screen_pts: Vec<Point> = points
+                .iter()
+                .map(|(p, _)| pt_tf.norm_to_screen(*p))
+                .collect();
             let mut pw = PdfPathWriter::new(basis, rot_info);
             paths::emit_smooth_freehand(&mut pw, &screen_pts);
             let path_ops = pw.finish();
-            emit_fill_and_stroke(
-                &mut stream,
-                &mut ext_gstates,
-                &path_ops,
-                style,
-                false,
-            );
+            emit_fill_and_stroke(&mut stream, &mut ext_gstates, &path_ops, style, false);
         }
         Shape::Text {
             anchor,
@@ -2027,15 +2024,30 @@ fn build_vector_appearance_stream(
                     )
                 }
             };
-            let layout =
-                layout_bubble_with_font(content, font_pt, max_body_w, min_body_h, style.font_family);
+            let layout = layout_bubble_with_font(
+                content,
+                font_pt,
+                max_body_w,
+                min_body_h,
+                style.font_family,
+            );
             let body = Rectangle::new(tl, layout.body_size);
             let metrics = BubbleMetrics::for_font(font_pt);
             let bp = BubblePalette::from_style(style);
 
             add_gs(&mut ext_gstates, "GS0", bp.bg.a.clamp(0.05, 1.0), false);
-            add_gs(&mut ext_gstates, "GS_BORDER", bp.border.a.clamp(0.05, 1.0), false);
-            add_gs(&mut ext_gstates, "GS_TEXT", bp.text.a.clamp(0.05, 1.0), false);
+            add_gs(
+                &mut ext_gstates,
+                "GS_BORDER",
+                bp.border.a.clamp(0.05, 1.0),
+                false,
+            );
+            add_gs(
+                &mut ext_gstates,
+                "GS_TEXT",
+                bp.text.a.clamp(0.05, 1.0),
+                false,
+            );
             add_gs(
                 &mut ext_gstates,
                 "GS_SOFT",
@@ -2114,11 +2126,18 @@ fn build_vector_appearance_stream(
                                 ("GS_SOFT", bp.soft_pill_bg, bp.soft_pill_text)
                             };
                             let mut pill_pw = PdfPathWriter::new(basis, rot_info);
-                            paths::emit_rounded_rect(&mut pill_pw, abs_rect, abs_rect.height * 0.45);
+                            paths::emit_rounded_rect(
+                                &mut pill_pw,
+                                abs_rect,
+                                abs_rect.height * 0.45,
+                            );
                             let _ = writeln!(
                                 stream,
                                 "q /{gs_name} gs {:.3} {:.3} {:.3} rg\n{}f Q",
-                                bg_c.r, bg_c.g, bg_c.b, pill_pw.finish()
+                                bg_c.r,
+                                bg_c.g,
+                                bg_c.b,
+                                pill_pw.finish()
                             );
                             let pill_font = (font_pt * 0.86).max(6.0);
                             let _ = writeln!(
@@ -2483,8 +2502,10 @@ fn build_vector_appearance_stream(
     }
 
     let ap_id = doc.new_object_id();
-    doc.objects
-        .insert(ap_id, Object::Stream(Stream::new(form_dict, stream.into_bytes())));
+    doc.objects.insert(
+        ap_id,
+        Object::Stream(Stream::new(form_dict, stream.into_bytes())),
+    );
     Some(ap_id)
 }
 
@@ -2593,7 +2614,12 @@ fn write_pdf_text_line(
         let (cos, sin) = (angle.cos(), angle.sin());
         let dx = vx - c.x;
         let dy = vy - c.y;
-        (c.x + dx * cos - dy * sin, c.y + dx * sin + dy * cos, cos, sin)
+        (
+            c.x + dx * cos - dy * sin,
+            c.y + dx * sin + dy * cos,
+            cos,
+            sin,
+        )
     } else {
         (vx, vy, 1.0, 0.0)
     };
@@ -2781,16 +2807,7 @@ fn emit_rich_layout_to_pdf_stream(
                     );
                 }
                 stream.push('\n');
-                write_pdf_text_line_styled(
-                    stream,
-                    text,
-                    vx,
-                    vy,
-                    font_pt,
-                    style.italic,
-                    basis,
-                    rot,
-                );
+                write_pdf_text_line_styled(stream, text, vx, vy, font_pt, style.italic, basis, rot);
                 stream.push_str("Q\n");
             }
         }
@@ -2816,7 +2833,12 @@ fn write_pdf_text_line_styled(
         let (cos, sin) = (angle.cos(), angle.sin());
         let dx = vx - c.x;
         let dy = vy - c.y;
-        (c.x + dx * cos - dy * sin, c.y + dx * sin + dy * cos, cos, sin)
+        (
+            c.x + dx * cos - dy * sin,
+            c.y + dx * sin + dy * cos,
+            cos,
+            sin,
+        )
     } else {
         (vx, vy, 1.0, 0.0)
     };
@@ -3129,7 +3151,10 @@ mod tests {
         let acro = lopdf_doc.get_dictionary(acro_ref).unwrap();
         let dr = acro.get(b"DR").unwrap().as_dict().unwrap();
         let dr_fonts = dr.get(b"Font").unwrap().as_dict().unwrap();
-        assert!(dr_fonts.get(b"Helv").is_ok(), "AcroForm must register /Helv");
+        assert!(
+            dr_fonts.get(b"Helv").is_ok(),
+            "AcroForm must register /Helv"
+        );
         assert!(
             dr_fonts.get(b"STSong").is_ok(),
             "AcroForm must register /STSong"
@@ -3220,7 +3245,10 @@ mod tests {
         }
         assert_eq!(subtypes_by_id.get(&1).map(String::as_str), Some("Square"));
         assert_eq!(subtypes_by_id.get(&2).map(String::as_str), Some("FreeText"));
-        assert_eq!(subtypes_by_id.get(&3).map(String::as_str), Some("Highlight"));
+        assert_eq!(
+            subtypes_by_id.get(&3).map(String::as_str),
+            Some("Highlight")
+        );
         assert_eq!(subtypes_by_id.get(&4).map(String::as_str), Some("Line"));
         assert_eq!(subtypes_by_id.get(&5).map(String::as_str), Some("Polygon"));
         assert_eq!(subtypes_by_id.get(&6).map(String::as_str), Some("Ink"));
@@ -3722,8 +3750,14 @@ mod tests {
             .as_reference()
             .unwrap();
         let dict = lopdf_doc.get_dictionary(annot_ref).unwrap();
-        assert_eq!(dict.get(b"Subtype").unwrap().as_name().unwrap(), b"FreeText");
-        assert_eq!(dict.get(b"IT").unwrap().as_name().unwrap(), b"FreeTextCallout");
+        assert_eq!(
+            dict.get(b"Subtype").unwrap().as_name().unwrap(),
+            b"FreeText"
+        );
+        assert_eq!(
+            dict.get(b"IT").unwrap().as_name().unwrap(),
+            b"FreeTextCallout"
+        );
         assert!(dict.get(b"CL").is_ok());
         assert!(dict.get(b"RC").is_ok());
         assert!(dict.get(b"DS").is_ok());
@@ -3819,7 +3853,10 @@ mod tests {
     fn markdown_and_latex_freetext_annotations_roundtrip_with_vector_appearance() {
         let pdfium = bind_test_pdfium();
         let mut doc = pdfium.create_new_pdf().unwrap();
-        let _ = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4()).unwrap();
+        let _ = doc
+            .pages_mut()
+            .create_page_at_end(PdfPagePaperSize::a4())
+            .unwrap();
 
         let rich_text = "# 推导\n**能量**：$E = \\frac{1}{2} m v^2 + \\sqrt{a^2 + b^2}$";
         let rich_bubble = "[推导] **$\\sum_{i=1}^{n} \\alpha_i \\le 1$** [[重点]]";
@@ -3893,7 +3930,10 @@ mod tests {
                 .filter(|px| px[0] < 245 || px[1] < 245 || px[2] < 245)
                 .count()
         };
-        assert!(non_white > 150, "vector rich-text /AP must paint visible ink: {non_white}");
+        assert!(
+            non_white > 150,
+            "vector rich-text /AP must paint visible ink: {non_white}"
+        );
 
         // Reloading must preserve the exact Markdown + LaTeX source verbatim.
         let loaded = extract_and_strip_annotations(&mut reopened);
@@ -3904,8 +3944,14 @@ mod tests {
     fn sticky_note_and_internal_link_export_native_pdf_annots_and_roundtrip() {
         let pdfium = bind_test_pdfium();
         let mut doc = pdfium.create_new_pdf().unwrap();
-        let _ = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4()).unwrap();
-        let _ = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4()).unwrap();
+        let _ = doc
+            .pages_mut()
+            .create_page_at_end(PdfPagePaperSize::a4())
+            .unwrap();
+        let _ = doc
+            .pages_mut()
+            .create_page_at_end(PdfPagePaperSize::a4())
+            .unwrap();
 
         let sticky = Annotation {
             id: AnnotationId(401),
@@ -3957,7 +4003,10 @@ mod tests {
         let d_hl = lopdf_doc
             .get_dictionary(annots[0].as_reference().unwrap())
             .unwrap();
-        assert_eq!(d_hl.get(b"Subtype").unwrap().as_name().unwrap(), b"Highlight");
+        assert_eq!(
+            d_hl.get(b"Subtype").unwrap().as_name().unwrap(),
+            b"Highlight"
+        );
         assert!(d_hl.get(b"QuadPoints").is_ok());
 
         let d_text = lopdf_doc
@@ -3974,7 +4023,10 @@ mod tests {
         };
         let rw = (num(&text_rect[2]) - num(&text_rect[0])).abs();
         let rh = (num(&text_rect[3]) - num(&text_rect[1])).abs();
-        assert!(rw <= 18.0 && rh <= 18.0, "compact /Text badge rect must stay icon-only: {rw}x{rh}");
+        assert!(
+            rw <= 18.0 && rh <= 18.0,
+            "compact /Text badge rect must stay icon-only: {rw}x{rh}"
+        );
         assert!(d_text.get(b"AP").is_ok());
 
         let d_link = lopdf_doc
@@ -3990,5 +4042,85 @@ mod tests {
         let mut reopened = pdfium.load_pdf_from_byte_vec(saved, None).unwrap();
         let loaded = extract_and_strip_annotations(&mut reopened);
         assert_eq!(loaded.pages.get(&0).unwrap(), &[sticky, link]);
+    }
+
+    #[test]
+    fn text_color_exports_screen_blend_appearance_and_roundtrips() {
+        let pdfium = bind_test_pdfium();
+        let mut doc = pdfium.create_new_pdf().unwrap();
+        let _ = doc
+            .pages_mut()
+            .create_page_at_end(PdfPagePaperSize::a4())
+            .unwrap();
+
+        let text_color = Annotation {
+            id: AnnotationId(409),
+            shape: Shape::Highlight {
+                quads: vec![(NormPoint::new(0.15, 0.25), NormPoint::new(0.55, 0.28))],
+                kind: TextMarkupKind::TextColor,
+            },
+            style: AnnotationStyle {
+                color: [0.851, 0.176, 0.125, 1.0],
+                opacity: 1.0,
+                ..AnnotationStyle::default_highlight()
+            },
+            rotation: 0.0,
+        };
+
+        let mut pages = HashMap::new();
+        pages.insert(0, vec![text_color.clone()]);
+        let snapshot = AnnotationExportSnapshot {
+            visible: true,
+            pages,
+            page_margin_splits: HashMap::new(),
+        };
+        apply_annotations_to_document(pdfium, &mut doc, &snapshot, STAMP_DPI).unwrap();
+        let saved = doc.save_to_bytes().unwrap();
+
+        // Verify native `/Highlight` carries `/AP` whose `/ExtGState` uses `/BM /Screen`.
+        let lopdf_doc = LopdfDoc::load_mem(&saved).unwrap();
+        let page_id = *lopdf_doc.get_pages().values().next().unwrap();
+        let annots = lopdf_doc
+            .get_dictionary(page_id)
+            .unwrap()
+            .get(b"Annots")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(annots.len(), 1);
+        let d_annot = lopdf_doc
+            .get_dictionary(annots[0].as_reference().unwrap())
+            .unwrap();
+        assert_eq!(
+            d_annot.get(b"Subtype").unwrap().as_name().unwrap(),
+            b"Highlight"
+        );
+        let ap_ref = d_annot
+            .get(b"AP")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"N")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let ap_stream = lopdf_doc.get_object(ap_ref).unwrap().as_stream().unwrap();
+        let ext_gs = ap_stream
+            .dict
+            .get(b"Resources")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"ExtGState")
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        let gs = ext_gs.get(b"GS_SCREEN").unwrap().as_dict().unwrap();
+        assert_eq!(gs.get(b"BM").unwrap().as_name().unwrap(), b"Screen");
+
+        // Reloading restores `TextMarkupKind::TextColor` losslessly.
+        let mut reopened = pdfium.load_pdf_from_byte_vec(saved, None).unwrap();
+        let loaded = extract_and_strip_annotations(&mut reopened);
+        assert_eq!(loaded.pages.get(&0).unwrap(), &[text_color]);
     }
 }

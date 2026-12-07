@@ -5348,7 +5348,10 @@ fn overflow_dropdown_drag_to_first_slot_and_main_canvas() {
     // 1. Long-press 7th tab (index 6) in overflow dropdown and drag to slot 0 (1st position).
     let bar = ui::tabs::bar_rect(&app, 1360.0);
     let _ = app.update(Message::TabOverflowPress(6));
-    let _ = app.update(Message::TabDragMove(Point::new(bar.x + 200.0, bar.y + 80.0)));
+    let _ = app.update(Message::TabDragMove(Point::new(
+        bar.x + 200.0,
+        bar.y + 80.0,
+    )));
     let _ = app.update(Message::TabDragMove(Point::new(bar.x + 12.0, bar.y + 12.0)));
     assert_eq!(
         app.tab_drag.and_then(|d| d.overflow_target_slot),
@@ -5366,7 +5369,10 @@ fn overflow_dropdown_drag_to_first_slot_and_main_canvas() {
 
     // 2. Dragging an overflow tab onto the main reader canvas switches to it in slot 5 (index 4).
     let _ = app.update(Message::TabOverflowPress(6)); // "paper-6.pdf"
-    let _ = app.update(Message::TabDragMove(Point::new(bar.x + 200.0, bar.y + 80.0)));
+    let _ = app.update(Message::TabDragMove(Point::new(
+        bar.x + 200.0,
+        bar.y + 80.0,
+    )));
     let _ = app.update(Message::TabDragMove(Point::new(680.0, 440.0)));
     assert_eq!(app.tab_drag.and_then(|d| d.overflow_target_slot), None);
     let _ = app.update(Message::TabDragRelease);
@@ -5383,7 +5389,9 @@ fn context_menus_survive_harmless_background_messages_and_live_right_click() {
         window_size: Some(Size::new(1360.0, 870.0)),
         ..Options::default()
     });
-    settle(&mut app, |a| a.tab.opening.is_none() && a.document().is_some());
+    settle(&mut app, |a| {
+        a.tab.opening.is_none() && a.document().is_some()
+    });
     app.sidebar.open = true;
     app.motion.sidebar.value = 1.0;
     app.motion.sidebar.target = 1.0;
@@ -5531,12 +5539,17 @@ fn font_choice_roundtrips_json_and_updates_active_text_annotation() {
     let json_custom = serde_json::to_string(&custom_style).unwrap();
     assert!(json_custom.contains("Times New Roman"));
     let back_custom: AnnotationStyle = serde_json::from_str(&json_custom).unwrap();
-    assert_eq!(back_custom.font_family, FontChoice::custom("Times New Roman"));
+    assert_eq!(
+        back_custom.font_family,
+        FontChoice::custom("Times New Roman")
+    );
 
     // Updating font via AnnotationMessage mutates active Text tool preset.
     let mut ann_state = AnnotationState::default();
     ann_state.update(AnnotationMessage::SelectTool(ToolId::Text));
-    ann_state.update(AnnotationMessage::SetFontFamily(FontChoice::custom("Georgia")));
+    ann_state.update(AnnotationMessage::SetFontFamily(FontChoice::custom(
+        "Georgia",
+    )));
     assert_eq!(
         ann_state.style_for(ToolId::Text).font_family,
         FontChoice::custom("Georgia")
@@ -5761,7 +5774,10 @@ fn sidebar_delete_pages_and_insert_blank_dialogs_configure_cleanly() {
         ui::dialog::BlankPaperSize::A4Landscape,
     ));
     let dlg = app.dialog.as_ref().unwrap();
-    assert_eq!(dlg.blank_position, ui::dialog::BlankInsertPosition::BeforeCurrent);
+    assert_eq!(
+        dlg.blank_position,
+        ui::dialog::BlankInsertPosition::BeforeCurrent
+    );
     assert_eq!(dlg.blank_count, 3);
     assert_eq!(dlg.blank_paper, ui::dialog::BlankPaperSize::A4Landscape);
 }
@@ -5805,7 +5821,9 @@ fn highlight_preset_colors_customizable_via_hsv_hex_and_reset() {
 fn margin_note_four_way_anchors_leader_curve_and_highlight_resize() {
     use crate::annotation::geometry::{NormPoint, PageView};
     use crate::annotation::interaction::{PointerMods, SelectionHandle, hit_selection_handle};
-    use crate::annotation::model::{AnchorSide, Annotation, Shape, margin_note_card_layout, margin_note_leader_geometry};
+    use crate::annotation::model::{
+        AnchorSide, Annotation, Shape, margin_note_card_layout, margin_note_leader_geometry,
+    };
 
     // Legacy JSON without new fields deserializes cleanly.
     let legacy = r#"{"id":1,"shape":{"MarginNote":{"quads":[[{"x":0.1,"y":0.2},{"x":0.4,"y":0.23}]],"box_a":{"x":0.7,"y":0.2},"box_b":{"x":0.95,"y":0.32},"content":"Note"}},"style":{"color":[0.95,0.6,0.1,1.0],"stroke_width":1.5,"opacity":1.0,"fill_enabled":false,"fill_color":[0.95,0.6,0.1,1.0],"font_size":11.5}}"#;
@@ -5872,12 +5890,25 @@ fn margin_note_four_way_anchors_leader_curve_and_highlight_resize() {
 
     // 1. Drag highlight-side leader endpoint to TOP of highlight region.
     assert_eq!(
-        hit_selection_handle(&ann, paper.screen_to_vis(leader.start), paper, paper.page_points, false),
+        hit_selection_handle(
+            &ann,
+            paper.screen_to_vis(leader.start),
+            paper,
+            paper.page_points,
+            false
+        ),
         Some(SelectionHandle::MarginLeaderStart)
     );
     let hit_start = crate::annotation::state::make_page_hit(0, view, leader.start);
-    assert!(state.pointer_down_with_mods(hit_start, false, false, false).consumed);
-    let hl_top = Point::new(leader.highlight_bounds.center_x(), leader.highlight_bounds.y - 4.0);
+    assert!(
+        state
+            .pointer_down_with_mods(hit_start, false, false, false)
+            .consumed
+    );
+    let hl_top = Point::new(
+        leader.highlight_bounds.center_x(),
+        leader.highlight_bounds.y - 4.0,
+    );
     state.pointer_drag_with_target(hl_top, view, None, PointerMods::default());
     assert!(state.pointer_up().recorded_edit);
 
@@ -5907,7 +5938,11 @@ fn margin_note_four_way_anchors_leader_curve_and_highlight_resize() {
     )
     .unwrap();
     let hit_end = crate::annotation::state::make_page_hit(0, view, leader2.end);
-    assert!(state.pointer_down_with_mods(hit_end, false, false, false).consumed);
+    assert!(
+        state
+            .pointer_down_with_mods(hit_end, false, false, false)
+            .consumed
+    );
     let card_bottom = Point::new(card.center_x(), card.y + card.height + 6.0);
     state.pointer_drag_with_target(card_bottom, view, None, PointerMods::default());
     assert!(state.pointer_up().recorded_edit);
@@ -5939,8 +5974,17 @@ fn margin_note_four_way_anchors_leader_curve_and_highlight_resize() {
     .unwrap();
     let mid = leader3.segment_midpoints()[0];
     let hit_mid = crate::annotation::state::make_page_hit(0, view, mid);
-    assert!(state.pointer_down_with_mods(hit_mid, false, false, false).consumed);
-    state.pointer_drag_with_target(Point::new(mid.x, mid.y - 60.0), view, None, PointerMods::default());
+    assert!(
+        state
+            .pointer_down_with_mods(hit_mid, false, false, false)
+            .consumed
+    );
+    state.pointer_drag_with_target(
+        Point::new(mid.x, mid.y - 60.0),
+        view,
+        None,
+        PointerMods::default(),
+    );
     assert!(state.pointer_up().recorded_edit);
 
     let ann4 = state.selected_annotation().unwrap().clone();
@@ -5992,7 +6036,10 @@ fn margin_note_only_widens_again_when_box_moved_outside_page() {
         0,
         vec![(NormPoint::new(0.12, 0.25), NormPoint::new(0.45, 0.28))],
     );
-    assert!(app.jobs.pending_edit.is_none(), "second note must not trigger another page widen");
+    assert!(
+        app.jobs.pending_edit.is_none(),
+        "second note must not trigger another page widen"
+    );
     assert!((app.tab.viewer.size(0).width - widened_w).abs() < 0.5);
     let _ = app.update(Message::Annotation(AnnotationMessage::TextEditAction(
         iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('B')),
@@ -6159,11 +6206,11 @@ fn margin_note_never_auto_widens_when_right_elements_exist_or_setting_disabled()
 
 #[test]
 fn markdown_and_latex_rasterize_across_text_margin_note_and_bubble() {
-    use std::collections::HashMap;
     use crate::annotation::geometry::NormPoint;
     use crate::annotation::model::{
         AnchorSide, Annotation, AnnotationId, AnnotationStyle, Shape, TextKind,
     };
+    use std::collections::HashMap;
 
     let rich_text = "# 定理\n**能量**公式：$E = \\frac{1}{2}mv^2 + \\sqrt{a^2 + b^2}$";
     let rich_bubble = "[公式] 满足 **$\\sum_{i=1}^{n} x_i \\le 1$** [[重点]]";
@@ -6223,7 +6270,8 @@ fn markdown_and_latex_rasterize_across_text_margin_note_and_bubble() {
         Size::new(600.0, 800.0),
     );
     assert!(
-        rgb.pixels().any(|p| p.0[0] < 245 || p.0[1] < 245 || p.0[2] < 245),
+        rgb.pixels()
+            .any(|p| p.0[0] < 245 || p.0[1] < 245 || p.0[2] < 245),
         "rasterizing Markdown + LaTeX annotations must paint visible pixels"
     );
 }
@@ -6240,22 +6288,10 @@ fn latex_raw_source_edit_measurement_and_ppt_style_text_box_wrap_height_linkage(
     // 1. Raw source width of `$\sqrt{2} $` must exceed its folded rich-text render width
     //    so double-clicking into edit mode never clips raw LaTeX/Markdown source.
     let latex = "$\\sqrt{2} $";
-    let raw_sz = measure_plain_text_px_with_font(
-        latex,
-        18.0,
-        f32::INFINITY,
-        1.5,
-        1.5,
-        FontChoice::DEFAULT,
-    );
-    let rich_sz = measure_text_px_with_font(
-        latex,
-        18.0,
-        f32::INFINITY,
-        1.5,
-        1.5,
-        FontChoice::DEFAULT,
-    );
+    let raw_sz =
+        measure_plain_text_px_with_font(latex, 18.0, f32::INFINITY, 1.5, 1.5, FontChoice::DEFAULT);
+    let rich_sz =
+        measure_text_px_with_font(latex, 18.0, f32::INFINITY, 1.5, 1.5, FontChoice::DEFAULT);
     assert!(
         raw_sz.width > rich_sz.width * 1.4,
         "raw source width ({}) must be much wider than folded rich width ({})",
@@ -6358,6 +6394,7 @@ fn sticky_note_internal_link_context_menu_and_unlock_dialog_workflow() {
         anchor_slot: 0,
         anchor_top_pt: Some(120.0),
         has_overlapping_markup: false,
+        has_overlapping_text_color: false,
     });
     {
         let mut ui = iced_test::Simulator::with_size(
@@ -6369,6 +6406,7 @@ fn sticky_note_internal_link_context_menu_and_unlock_dialog_workflow() {
             app.view(),
         );
         assert!(ui.find("添加附注").is_ok());
+        assert!(ui.find("文字颜色").is_ok());
         assert!(ui.find("添加链接跳转…").is_ok());
         assert!(ui.find("网页搜索").is_err(), "web search must be removed");
     }
@@ -6396,6 +6434,7 @@ fn sticky_note_internal_link_context_menu_and_unlock_dialog_workflow() {
         anchor_slot: 0,
         anchor_top_pt: Some(120.0),
         has_overlapping_markup: false,
+        has_overlapping_text_color: false,
     });
     let _ = app.update(Message::ContextMenuAction(Action::AddInternalLink));
     assert!(app.pending_link_pick.is_some());
@@ -6403,7 +6442,10 @@ fn sticky_note_internal_link_context_menu_and_unlock_dialog_workflow() {
     // Navigate to page 2 (slot 1) and click inside it to pick the link target.
     app.tab.viewer.go_to_page(1);
     let (p1_rect, _) = app.tab.viewer.page_geometry(1).expect("page 1 visible");
-    let target_click = Point::new(p1_rect.x + p1_rect.width * 0.4, p1_rect.y + p1_rect.height * 0.35);
+    let target_click = Point::new(
+        p1_rect.x + p1_rect.width * 0.4,
+        p1_rect.y + p1_rect.height * 0.35,
+    );
     let _ = app.update(Message::Viewer(Interaction::Pressed {
         at: target_click,
         granularity: crate::engine::Granularity::Char,
@@ -6457,4 +6499,568 @@ fn sticky_note_internal_link_context_menu_and_unlock_dialog_workflow() {
     assert!(dlg.unlock_remove_encryption);
     assert!(dlg.unlock_remove_signatures);
     assert!(!dlg.unlock_remove_sig_appearances);
+}
+
+#[test]
+fn nav_capsule_always_visible_scroll_mode_switch_and_outline_expand_collapse() {
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    settle(&mut app, |app| app.document().is_some());
+    let size = Size::new(1360.0, 870.0);
+    app.window_size = size;
+    app.tab.viewer.set_viewport(app.page_view_size_at(size));
+
+    // 1. Bottom-right navigation capsule is mounted even when history is empty,
+    // and clicking its disabled buttons does not leak into the viewer.
+    assert!(!app.can_navigate_back());
+    assert!(!app.can_navigate_forward());
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            app.view(),
+        );
+        let edge = theme::edge_for(app.chrome_style, size.width);
+        let capsule_x = size.width - edge - 20.0;
+        let back_y = size.height - edge - 74.0 + 6.0 + 15.0;
+        ui.point_at(Point::new(capsule_x, back_y));
+        ui.simulate([
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            )),
+        ]);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages.iter().any(|m| matches!(m, Message::DialogIgnore)),
+            "bottom-right navigation capsule must be mounted and swallow clicks even with empty history"
+        );
+        assert!(
+            !messages.iter().any(|m| matches!(m, Message::Viewer(_))),
+            "clicks on disabled navigation capsule should not leak to viewer"
+        );
+    }
+
+    // 2. ScrollMode defaults to Smooth; switching to Direct disables wheel & jump inertia.
+    assert_eq!(
+        app.hidden.scroll_mode,
+        crate::preferences::ScrollMode::Smooth
+    );
+    assert!(app.tab.viewer.smooth_scroll());
+    app.tab.viewer.go_to_page(0);
+    app.tab.viewer.wheel_by(0.0, 120.0);
+    assert!(
+        app.tab.viewer.scrolling(),
+        "Smooth mode must animate wheel scroll with spring inertia"
+    );
+
+    let _ = app.update(Message::ShowSettings);
+    app.dialog_motion = crate::motion::Tween::new(1.0);
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            app.view(),
+        );
+        assert!(ui.find("页面滑动效果").is_ok());
+        assert!(ui.find("缓动平滑").is_ok());
+        assert!(ui.find("常规直接").is_ok());
+    }
+    let _ = app.update(Message::DialogClose);
+    app.dialog = None;
+    app.dialog_motion = crate::motion::Tween::new(0.0);
+
+    let _ = app.update(Message::SetScrollMode(
+        crate::preferences::ScrollMode::Direct,
+    ));
+    assert_eq!(
+        app.hidden.scroll_mode,
+        crate::preferences::ScrollMode::Direct
+    );
+    assert!(!app.tab.viewer.smooth_scroll());
+    assert!(!app.tab.viewer.scrolling());
+
+    let y_before = app.tab.viewer.scroll_y();
+    app.tab.viewer.wheel_by(0.0, 120.0);
+    assert!(
+        !app.tab.viewer.scrolling(),
+        "Direct mode must scroll immediately without inertia animation"
+    );
+    assert!(
+        (app.tab.viewer.scroll_y() - (y_before + 120.0)).abs() < 1.0,
+        "Direct mode wheel scroll should apply exact delta immediately"
+    );
+
+    // Jumping in Direct mode lands immediately without smooth page scroll animation.
+    app.jump(navigation::Destination::LoadedSlot { page: 1, top: None });
+    assert!(!app.tab.viewer.scrolling());
+    assert_eq!(app.current_page(), 1);
+    assert!(app.can_navigate_back());
+
+    // 3. Outline tab merges Expand/Collapse into one toggle button that swaps label on click.
+    let outline = vec![
+        crate::engine::OutlineItem {
+            title: "Chapter 1".into(),
+            depth: 0,
+            page: Some(0),
+            top: None,
+        },
+        crate::engine::OutlineItem {
+            title: "Section 1.1".into(),
+            depth: 1,
+            page: Some(0),
+            top: Some(100.0),
+        },
+        crate::engine::OutlineItem {
+            title: "Chapter 2".into(),
+            depth: 0,
+            page: Some(1),
+            top: None,
+        },
+    ];
+    app.apply_outline_update(outline);
+    app.sidebar.open = true;
+    app.motion.set_sidebar(true);
+    app.motion.sidebar.value = 1.0;
+    let _ = app.update(Message::ShowTab(sidebar::Tab::Outline));
+
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            app.view(),
+        );
+        assert!(ui.find("收起书签").is_ok());
+        assert!(ui.find("展开书签").is_err());
+        assert!(ui.find("Section 1.1").is_ok());
+    }
+
+    let _ = app.update(Message::CollapseAllOutline);
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            app.view(),
+        );
+        assert!(ui.find("展开书签").is_ok());
+        assert!(ui.find("收起书签").is_err());
+        assert!(ui.find("Chapter 1").is_ok());
+        assert!(ui.find("Section 1.1").is_err());
+    }
+
+    let _ = app.update(Message::ExpandAllOutline);
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            app.view(),
+        );
+        assert!(ui.find("收起书签").is_ok());
+        assert!(ui.find("展开书签").is_err());
+        assert!(ui.find("Section 1.1").is_ok());
+    }
+
+    // 4. Outline virtualized rows cover both target offset and lagging scrollable offset
+    // so rapid wheel scrolling never flashes blank rows at the top.
+    app.sidebar.height = 300.0;
+    app.sidebar.outline_viewport_offset = 0.0;
+    app.sidebar.offset = 560.0;
+    let range = app.sidebar.visible_rows(80);
+    assert_eq!(
+        range.start, 0,
+        "top rows must remain mounted while scrollable catches up"
+    );
+    assert!(range.end >= 30, "target rows must also be mounted");
+
+    // 5. Right-clicking the top document filename opens the context menu with "打开文件位置".
+    let expected_path = app.document().unwrap().path.clone();
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            app.view(),
+        );
+        // Top-left filename inside the Windows file capsule sits right of the Open button.
+        let expected_label = format!("● {}", expected_path.file_name().unwrap().to_string_lossy());
+        let found = ui
+            .find(expected_label.as_str())
+            .expect("top filename visible");
+        let title_pt = found
+            .visible_bounds()
+            .expect("top filename bounds")
+            .center();
+        ui.point_at(title_pt);
+        ui.simulate([
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Right,
+            )),
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Right,
+            )),
+        ]);
+        let messages: Vec<_> = ui.into_messages().collect();
+        let right_click = messages.iter().find_map(|m| match m {
+            Message::TitleRightClicked {
+                path,
+                tab_index,
+                window_at,
+            } => Some((path.clone(), *tab_index, *window_at)),
+            _ => None,
+        });
+        let (clicked_path, tab_index, window_at) = right_click.unwrap_or_else(|| {
+            panic!("right-clicking top filename at {title_pt:?} must emit TitleRightClicked; got {messages:?}")
+        });
+        assert_eq!(clicked_path.as_ref(), Some(&expected_path));
+        assert_eq!(tab_index, None);
+        let _ = app.update(Message::TitleRightClicked {
+            path: clicked_path,
+            tab_index,
+            window_at,
+        });
+    }
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            app.view(),
+        );
+        assert!(ui.find("关闭文件").is_ok(), "Close File menu item visible");
+        ui.click("打开文件位置")
+            .expect("Open File Location menu item");
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(messages.iter().any(|m| matches!(
+            m,
+            Message::ContextMenuAction(ui::context_menu::Action::OpenFileLocation(p))
+                if p == &expected_path
+        )));
+    }
+    app.context_menu = None;
+
+    // 6. Right-clicking a tab label in multi-tab mode emits TitleRightClicked with tab_index,
+    //    and clicking "关闭文件" closes that specific tab.
+    let second_path = expected_path.with_file_name("second-doc.pdf");
+    let mut second_slot = tabs::TabSlot::demo("second-doc.pdf", false);
+    second_slot.path = Some(second_path.clone());
+    app.tab_slots.push(second_slot);
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            app.view(),
+        );
+        let found = ui.find("second-doc.pdf").expect("second tab visible");
+        let tab_pt = found.visible_bounds().expect("second tab bounds").center();
+        ui.point_at(tab_pt);
+        ui.simulate([
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Right,
+            )),
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Right,
+            )),
+        ]);
+        let messages: Vec<_> = ui.into_messages().collect();
+        let right_click = messages.iter().find_map(|m| match m {
+            Message::TitleRightClicked {
+                path,
+                tab_index,
+                window_at,
+            } => Some((path.clone(), *tab_index, *window_at)),
+            _ => None,
+        });
+        let (path, tab_index, window_at) = right_click.unwrap_or_else(|| {
+            panic!("right-clicking second tab must emit TitleRightClicked; got {messages:?}")
+        });
+        assert_eq!(path.as_ref(), Some(&second_path));
+        assert_eq!(tab_index, Some(1));
+        let _ = app.update(Message::TitleRightClicked {
+            path,
+            tab_index,
+            window_at,
+        });
+    }
+    let _ = app.update(Message::ContextMenuAction(
+        ui::context_menu::Action::CloseFile(Some(1)),
+    ));
+    assert!(
+        app.tab_slots.get(1).is_none_or(|s| s.closing),
+        "CloseFile(Some(1)) must close the right-clicked tab"
+    );
+    app.tab_slots.truncate(1);
+    app.context_menu = None;
+
+    // 7. Right-clicking an item in the multi-PDF overflow dropdown list emits the same TitleRightClicked.
+    app.hidden.tab_bar_mode = crate::preferences::TabBarMode::DropdownLimit;
+    for idx in 1..=6 {
+        let mut slot = tabs::TabSlot::demo(format!("extra-{idx}.pdf"), false);
+        slot.path = Some(expected_path.with_file_name(format!("extra-{idx}.pdf")));
+        app.tab_slots.push(slot);
+    }
+    app.tab_overflow_hovered = true;
+    app.tab_overflow_motion = crate::motion::Tween::cubic(1.0);
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            app.view(),
+        );
+        let found = ui
+            .find("extra-5.pdf")
+            .expect("6th tab visible inside overflow dropdown");
+        let item_pt = found
+            .visible_bounds()
+            .expect("overflow item bounds")
+            .center();
+        ui.point_at(item_pt);
+        ui.simulate([
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Right,
+            )),
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Right,
+            )),
+        ]);
+        let messages: Vec<_> = ui.into_messages().collect();
+        let expected_overflow_path = expected_path.with_file_name("extra-5.pdf");
+        let right_click = messages.iter().find_map(|m| match m {
+            Message::TitleRightClicked {
+                path,
+                tab_index,
+                window_at,
+            } => Some((path.clone(), *tab_index, *window_at)),
+            _ => None,
+        });
+        let (path, tab_index, window_at) = right_click.unwrap_or_else(|| {
+            panic!(
+                "right-clicking overflow list item must emit TitleRightClicked; got {messages:?}"
+            )
+        });
+        assert_eq!(path.as_ref(), Some(&expected_overflow_path));
+        assert_eq!(tab_index, Some(5));
+        let _ = app.update(Message::TitleRightClicked {
+            path,
+            tab_index,
+            window_at,
+        });
+    }
+    // Opening the context menu over the overflow dropdown must keep the dropdown visible,
+    // even after the menu backdrop fires TabOverflowHover(false) and >140ms elapses.
+    assert!(
+        app.tab_overflow_motion.value > 0.99 && app.tab_overflow_motion.to > 0.99,
+        "overflow dropdown must stay open immediately after right-click"
+    );
+    let _ = app.update(Message::TabOverflowHover(false));
+    assert!(
+        app.tab_overflow_close_at.is_none(),
+        "hover-leave while DocumentTitle context menu is open must not schedule dropdown close"
+    );
+    let _ = app.update(Message::Animate(
+        Instant::now() + std::time::Duration::from_millis(300),
+    ));
+    assert!(
+        app.tab_overflow_motion.value > 0.99,
+        "overflow dropdown must remain visible while context menu is open"
+    );
+    // Dismissing the context menu while pointer is outside resumes normal 140ms auto-close.
+    let _ = app.update(Message::ContextMenuAction(ui::context_menu::Action::Close));
+    assert!(app.tab_overflow_close_at.is_some());
+    app.tab_slots.truncate(1);
+    app.tab_overflow_hovered = false;
+    app.tab_overflow_close_at = None;
+    app.tab_overflow_motion = crate::motion::Tween::cubic(0.0);
+
+    // 8. Default text colors can be customized and reset in Settings, mutually exclusive with highlight editor.
+    let _ = app.update(Message::ShowSettings);
+    app.dialog_motion = crate::motion::Tween::new(1.0);
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings {
+                default_font: ui::font(),
+                ..iced::Settings::default()
+            },
+            size,
+            app.view(),
+        );
+        assert!(ui.find("默认高亮颜色").is_ok());
+        assert!(ui.find("默认文字颜色").is_ok());
+    }
+    let _ = app.update(Message::SelectHighlightPresetSlot(0));
+    assert_eq!(app.highlight_editor_slot, Some(0));
+    let _ = app.update(Message::SelectTextColorPresetSlot(2));
+    assert_eq!(app.highlight_editor_slot, None);
+    assert_eq!(app.text_color_editor_slot, Some(2));
+    let _ = app.update(Message::TextColorPresetHexInput {
+        index: 2,
+        hex: "#123456".into(),
+    });
+    assert_eq!(
+        crate::annotation::color::rgba_to_hex(app.text_colors[2]),
+        "#123456"
+    );
+    let _ = app.update(Message::ResetTextColorPresetColors);
+    assert_eq!(app.text_colors, crate::preferences::DEFAULT_TEXT_COLORS);
+}
+
+#[test]
+fn selected_text_color_replaces_clears_and_rasterizes() {
+    use crate::annotation::geometry::NormPoint;
+    use crate::annotation::model::{
+        Annotation, AnnotationId, AnnotationStyle, Shape, TextMarkupKind,
+    };
+    use crate::annotation::rasterize::composite_annotations_onto_rgb;
+    use crate::ui::context_menu::{Action, ContextMenu, TEXT_COLOR_SWATCHES};
+
+    let (mut app, _) = App::boot(Options {
+        file: Some(fixture_path()),
+        ..Options::default()
+    });
+    settle(&mut app, |app| app.document().is_some());
+    let source0 = app.tab.viewer_order.source_at(0);
+    let quads = vec![(NormPoint::new(0.10, 0.20), NormPoint::new(0.50, 0.26))];
+    let pages = vec![(source0, quads.clone())];
+    let red = TEXT_COLOR_SWATCHES[0].0;
+    let blue = TEXT_COLOR_SWATCHES[1].0;
+    let yellow = app.highlight_colors[0];
+
+    let open_menu = |app: &mut App| {
+        let has_hl = app.tab.annotation.has_overlapping_text_markup(&pages);
+        let has_tc = app.tab.annotation.has_overlapping_text_color(&pages);
+        app.context_menu = Some(ContextMenu::TextSelection {
+            window_at: Point::new(200.0, 220.0),
+            selected_text: "重点文字".into(),
+            pages: pages.clone(),
+            anchor_slot: 0,
+            anchor_top_pt: Some(120.0),
+            has_overlapping_markup: has_hl,
+            has_overlapping_text_color: has_tc,
+        });
+    };
+
+    // 1. Add both a yellow highlight and red text color on the same selection.
+    open_menu(&mut app);
+    let _ = app.update(Message::ContextMenuAction(Action::Highlight(yellow)));
+    open_menu(&mut app);
+    let _ = app.update(Message::ContextMenuAction(Action::TextColor(red)));
+    assert!(app.tab.annotation.has_overlapping_text_markup(&pages));
+    assert!(app.tab.annotation.has_overlapping_text_color(&pages));
+
+    // 2. Re-coloring to blue replaces red without stacking two TextColor annotations
+    //    and leaves the yellow highlight untouched; one Undo restores red cleanly.
+    open_menu(&mut app);
+    let _ = app.update(Message::ContextMenuAction(Action::TextColor(blue)));
+    let list = app.tab.annotation.page_annotations(source0).unwrap();
+    let text_colors: Vec<_> = list
+        .iter()
+        .filter(|a| {
+            matches!(
+                a.shape,
+                Shape::Highlight {
+                    kind: TextMarkupKind::TextColor,
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(
+        text_colors.len(),
+        1,
+        "new TextColor must replace old overlapping one"
+    );
+    assert_eq!(text_colors[0].style.color, blue);
+    assert_eq!(
+        list.len(),
+        2,
+        "yellow highlight must coexist with TextColor"
+    );
+
+    let _ = app.update(Message::Undo);
+    let restored = app
+        .tab
+        .annotation
+        .page_annotations(source0)
+        .unwrap()
+        .iter()
+        .find(|a| {
+            matches!(
+                a.shape,
+                Shape::Highlight {
+                    kind: TextMarkupKind::TextColor,
+                    ..
+                }
+            )
+        })
+        .expect("undo restores red TextColor");
+    assert_eq!(restored.style.color, red);
+
+    // 3. Clearing highlight leaves TextColor intact, and clearing TextColor restores default.
+    open_menu(&mut app);
+    let _ = app.update(Message::ContextMenuAction(Action::ClearHighlight));
+    assert!(!app.tab.annotation.has_overlapping_text_markup(&pages));
+    assert!(app.tab.annotation.has_overlapping_text_color(&pages));
+
+    open_menu(&mut app);
+    let _ = app.update(Message::ContextMenuAction(Action::ClearTextColor));
+    assert!(!app.tab.annotation.has_overlapping_text_color(&pages));
+
+    // 4. Screen blending in rasterizer keeps white paper untouched and turns black glyphs red.
+    let mut rgb = image::RgbImage::from_pixel(100, 100, image::Rgb([255, 255, 255]));
+    // Draw a black glyph pixel inside the quad [10..50, 20..26].
+    rgb.put_pixel(25, 23, image::Rgb([0, 0, 0]));
+    let tc_ann = Annotation {
+        id: AnnotationId(77),
+        shape: Shape::Highlight {
+            quads: quads.clone(),
+            kind: TextMarkupKind::TextColor,
+        },
+        style: AnnotationStyle {
+            color: red,
+            opacity: 1.0,
+            ..AnnotationStyle::default_highlight()
+        },
+        rotation: 0.0,
+    };
+    composite_annotations_onto_rgb(
+        &mut rgb,
+        std::slice::from_ref(&tc_ann),
+        Size::new(100.0, 100.0),
+    );
+    assert_eq!(
+        *rgb.get_pixel(20, 23),
+        image::Rgb([255, 255, 255]),
+        "white paper inside TextColor quad must stay pure white"
+    );
+    let dyed = *rgb.get_pixel(25, 23);
+    assert!(
+        dyed[0] > 200 && dyed[1] < 60 && dyed[2] < 50,
+        "black glyph inside TextColor quad must turn crimson red, got {dyed:?}"
+    );
 }

@@ -297,42 +297,56 @@ fn document_header(app: &App, available_width: f32) -> Element<'_, Message> {
     .spacing(1)
     .max_width(text_max_width);
 
-    #[cfg(target_os = "macos")]
-    {
-        labels.into()
-    }
+    let header_el: Element<'_, Message> = {
+        #[cfg(target_os = "macos")]
+        {
+            labels.into()
+        }
 
-    #[cfg(not(target_os = "macos"))]
-    {
-        let active = app.more_open;
-        let trigger = super::block_window_drag(crate::ui::tactile::press_bounce(
-            button(labels)
-                .padding([3.0, TITLE_BUTTON_PAD_X])
-                .on_press(Message::ToggleMore)
-                .style(move |_, status| {
-                    let bg = match status {
-                        button::Status::Pressed => Some(palette.pressed),
-                        button::Status::Hovered => Some(palette.hover),
-                        _ if active => Some(palette.hover),
-                        _ => None,
-                    };
-                    button::Style {
-                        background: bg.map(Into::into),
-                        text_color: palette.text,
-                        border: iced::Border {
-                            radius: iced::border::radius(palette.radii().row),
-                            ..iced::Border::default()
-                        },
-                        ..button::Style::default()
-                    }
-                }),
-        ));
-        crate::ui::tip(
-            palette,
-            trigger,
-            lang.pick("文件菜单", "File menu"),
-            tooltip::Position::Bottom,
-        )
+        #[cfg(not(target_os = "macos"))]
+        {
+            let active = app.more_open;
+            let trigger = super::block_window_drag(crate::ui::tactile::press_bounce(
+                button(labels)
+                    .padding([3.0, TITLE_BUTTON_PAD_X])
+                    .on_press(Message::ToggleMore)
+                    .style(move |_, status| {
+                        let bg = match status {
+                            button::Status::Pressed => Some(palette.pressed),
+                            button::Status::Hovered => Some(palette.hover),
+                            _ if active => Some(palette.hover),
+                            _ => None,
+                        };
+                        button::Style {
+                            background: bg.map(Into::into),
+                            text_color: palette.text,
+                            border: iced::Border {
+                                radius: iced::border::radius(palette.radii().row),
+                                ..iced::Border::default()
+                            },
+                            ..button::Style::default()
+                        }
+                    }),
+            ));
+            crate::ui::tip(
+                palette,
+                trigger,
+                lang.pick("文件菜单", "File menu"),
+                tooltip::Position::Bottom,
+            )
+        }
+    };
+
+    if let Some(path) = doc.map(|d| d.path.clone()) {
+        crate::ui::context_menu::right_click_area(header_el, move |window_at| {
+            Message::TitleRightClicked {
+                path: Some(path.clone()),
+                tab_index: None,
+                window_at,
+            }
+        })
+    } else {
+        header_el
     }
 }
 

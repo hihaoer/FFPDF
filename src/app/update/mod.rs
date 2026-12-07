@@ -120,6 +120,7 @@ impl App {
                     | Message::SidebarPageContextMenu { .. }
                     | Message::SidebarGapClicked { .. }
                     | Message::OutlineRowRightClicked { .. }
+                    | Message::TitleRightClicked { .. }
                     | Message::EyedropperTick
                     | Message::Viewer(
                         Interaction::ContextMenu { .. }
@@ -224,6 +225,20 @@ impl App {
                 self.handle_annotation_message(annotation_message)
             }
             Message::ContextMenuAction(action) => self.handle_context_menu_action(action),
+            Message::TitleRightClicked {
+                path,
+                tab_index,
+                window_at,
+            } => {
+                self.close_more_menu();
+                self.tab_overflow_close_at = None;
+                self.context_menu = Some(ui::context_menu::ContextMenu::DocumentTitle {
+                    window_at,
+                    path,
+                    tab_index,
+                });
+                Task::none()
+            }
             Message::CancelLinkPick => {
                 self.pending_link_pick = None;
                 Task::none()
@@ -254,9 +269,15 @@ impl App {
                 Task::none()
             }
             Message::OrganizerScrolled(delta) => {
-                self.tab
-                    .organizer
-                    .wheel_by(delta, self.tab.viewer.page_count());
+                if self.hidden.scroll_mode == ScrollMode::Direct {
+                    self.tab
+                        .organizer
+                        .scroll_by(delta, self.tab.viewer.page_count());
+                } else {
+                    self.tab
+                        .organizer
+                        .wheel_by(delta, self.tab.viewer.page_count());
+                }
                 Task::none()
             }
             Message::OrganizerTrackpadWheel(delta) => {
@@ -379,16 +400,34 @@ impl App {
                 Task::none()
             }
             Message::SidebarWheel(delta) => {
-                self.sidebar
-                    .wheel_by(delta, &self.tab.order, &self.tab.viewer_order);
+                if self.hidden.scroll_mode == ScrollMode::Direct {
+                    if self.sidebar.tab == sidebar::Tab::Outline {
+                        return self.sidebar.scroll_outline_by(delta);
+                    }
+                    self.sidebar
+                        .scroll_by(delta, &self.tab.order, &self.tab.viewer_order);
+                } else {
+                    self.sidebar
+                        .wheel_by(delta, &self.tab.order, &self.tab.viewer_order);
+                }
                 Task::none()
             }
-            Message::SidebarTrackpadWheel(delta) => self.sidebar.wheel_by_trackpad(
-                delta,
-                &self.tab.order,
-                &self.tab.viewer_order,
-                native_window::current_scroll_phase(),
-            ),
+            Message::SidebarTrackpadWheel(delta) => {
+                if self.hidden.scroll_mode == ScrollMode::Direct {
+                    if self.sidebar.tab == sidebar::Tab::Outline {
+                        return self.sidebar.scroll_outline_by(delta);
+                    }
+                    self.sidebar
+                        .scroll_by(delta, &self.tab.order, &self.tab.viewer_order);
+                    return Task::none();
+                }
+                self.sidebar.wheel_by_trackpad(
+                    delta,
+                    &self.tab.order,
+                    &self.tab.viewer_order,
+                    native_window::current_scroll_phase(),
+                )
+            }
             Message::SidebarPagesScrolled(delta) => {
                 self.sidebar
                     .scroll_by(delta, &self.tab.order, &self.tab.viewer_order);
@@ -429,6 +468,20 @@ impl App {
                 self.sidebar.toggle(doc.as_deref(), index);
                 Task::none()
             }
+            Message::ExpandAllOutline => {
+                let doc = self.document().cloned();
+                if let Some(doc) = doc.as_deref() {
+                    self.sidebar.expand_all_outline(doc);
+                }
+                self.sidebar.outline_scroll_task()
+            }
+            Message::CollapseAllOutline => {
+                let doc = self.document().cloned();
+                if let Some(doc) = doc.as_deref() {
+                    self.sidebar.collapse_all_outline(doc);
+                }
+                self.sidebar.outline_scroll_task()
+            }
             Message::GoToOutline(index) => {
                 self.handle_go_to_outline(index);
                 Task::none()
@@ -441,10 +494,8 @@ impl App {
             Message::OutlineRowPressed(index) => self.handle_outline_row_pressed(index),
             Message::OutlineRowRightClicked { index, window_at } => {
                 if self.document().is_some_and(|d| index < d.outline.len()) {
-                    self.context_menu = Some(ui::context_menu::ContextMenu::OutlineItem {
-                        window_at,
-                        index,
-                    });
+                    self.context_menu =
+                        Some(ui::context_menu::ContextMenu::OutlineItem { window_at, index });
                 }
                 Task::none()
             }
@@ -472,7 +523,9 @@ impl App {
             }
             Message::OutlineDragHover(target) => {
                 if let Some((from, _)) = self.sidebar.outline_drag
-                    && self.document().is_some_and(|doc| target < doc.outline.len())
+                    && self
+                        .document()
+                        .is_some_and(|doc| target < doc.outline.len())
                 {
                     self.sidebar.outline_drag = Some((from, target));
                 }
@@ -496,6 +549,22 @@ impl App {
             }
             Message::ResetHighlightPresetColors => {
                 self.handle_reset_highlight_preset_colors();
+                Task::none()
+            }
+            Message::SelectTextColorPresetSlot(index) => {
+                self.handle_select_text_color_preset_slot(index);
+                Task::none()
+            }
+            Message::SetTextColorPresetHsv { index, h, s, v } => {
+                self.handle_set_text_color_preset_hsv(index, h, s, v);
+                Task::none()
+            }
+            Message::TextColorPresetHexInput { index, hex } => {
+                self.handle_text_color_preset_hex_input(index, hex);
+                Task::none()
+            }
+            Message::ResetTextColorPresetColors => {
+                self.handle_reset_text_color_preset_colors();
                 Task::none()
             }
             Message::StartEyedropper(target) => {
@@ -856,6 +925,10 @@ impl App {
                 self.handle_set_tab_bar_mode(mode);
                 Task::none()
             }
+            Message::SetScrollMode(mode) => {
+                self.handle_set_scroll_mode(mode);
+                Task::none()
+            }
             Message::TabOverflowHover(hovered) => {
                 self.handle_tab_overflow_hover(hovered);
                 Task::none()
@@ -948,7 +1021,9 @@ impl App {
             }
             Message::FindSubmit => self.handle(Message::FindStep(step_match(&self.modifiers))),
             Message::FindStep(direction) => {
+                let before = self.current_spot();
                 self.tab.viewer.step_match(direction);
+                self.record_navigation_if_moved(before);
                 Task::none()
             }
             Message::Escape => self.handle_escape(),

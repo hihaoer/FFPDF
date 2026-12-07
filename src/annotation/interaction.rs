@@ -229,8 +229,9 @@ pub fn live_margin_note_edit_layout(
     };
     let paper = view.paper_frame();
     let raw_text = edit.content.text();
-    let (card_paper, text_paper, m) =
-        super::model::margin_note_card_layout_for_edit(*box_a, *box_b, &raw_text, edit.style, paper);
+    let (card_paper, text_paper, m) = super::model::margin_note_card_layout_for_edit(
+        *box_a, *box_b, &raw_text, edit.style, paper,
+    );
     let tl = view.paper_screen_to_screen(card_paper.position());
     let br = view.paper_screen_to_screen(Point::new(
         card_paper.x + card_paper.width,
@@ -589,11 +590,13 @@ pub fn hit_selection_handle(
                     && local_screen.y >= et.y - 6.0
                     && local_screen.y <= eb.y + 6.0;
                 if start_hit && end_hit {
-                    return Some(if local_screen.distance(start_mid) <= local_screen.distance(end_mid) {
-                        SelectionHandle::MarginHighlightStart
-                    } else {
-                        SelectionHandle::MarginHighlightEnd
-                    });
+                    return Some(
+                        if local_screen.distance(start_mid) <= local_screen.distance(end_mid) {
+                            SelectionHandle::MarginHighlightStart
+                        } else {
+                            SelectionHandle::MarginHighlightEnd
+                        },
+                    );
                 } else if start_hit {
                     return Some(SelectionHandle::MarginHighlightStart);
                 } else if end_hit {
@@ -611,7 +614,9 @@ pub fn hit_selection_handle(
                 // crisp handle grabs along and outside the 8 edge/corner anchors.
                 let inner_tol = (bounds.width().min(bounds.height()) * 0.32).min(tol);
                 let inside = bounds.contains(local_point);
-                if !allow_point_text_box && inside && local_point.distance(h.pos(bounds)) > inner_tol
+                if !allow_point_text_box
+                    && inside
+                    && local_point.distance(h.pos(bounds)) > inner_tol
                 {
                     None
                 } else {
@@ -625,7 +630,9 @@ pub fn hit_selection_handle(
         | Shape::Ellipse { .. }
         | Shape::Freehand { .. }
         | Shape::Bubble { .. }
-        | Shape::Image { .. } => bbox::hit_handle(bounds, local_point, tol).map(SelectionHandle::Box),
+        | Shape::Image { .. } => {
+            bbox::hit_handle(bounds, local_point, tol).map(SelectionHandle::Box)
+        }
         Shape::Highlight { .. } | Shape::StickyNote { .. } | Shape::InternalLink { .. } => None,
     };
     if direct.is_some() {

@@ -565,8 +565,8 @@ fn deoverlap_line_rects(rects: &mut [Rect]) {
                 break;
             }
             // Skip side-by-side fragments on the same visual line.
-            let same_row = (rects[j].y0 - rects[i].y0).abs()
-                < rects[i].height().min(rects[j].height()) * 0.45;
+            let same_row =
+                (rects[j].y0 - rects[i].y0).abs() < rects[i].height().min(rects[j].height()) * 0.45;
             if same_row {
                 continue;
             }

@@ -48,6 +48,28 @@ fn main() {
     )
     .expect("write folio.png");
 
+    let pdf_svg_path = directory.join("pdf-doc.svg");
+    if pdf_svg_path.exists() {
+        let pdf_svg = std::fs::read(&pdf_svg_path).expect("read pdf-doc.svg");
+        let pdf_tree =
+            usvg::Tree::from_data(&pdf_svg, &usvg::Options::default()).expect("parse pdf-doc.svg");
+        let pdf_images: Vec<(u32, Vec<u8>)> = ICO_SIZES
+            .iter()
+            .map(|size| {
+                let rgba = render(&pdf_tree, *size);
+                (
+                    *size,
+                    if *size >= 256 {
+                        png(&rgba, *size)
+                    } else {
+                        dib(&rgba, *size)
+                    },
+                )
+            })
+            .collect();
+        std::fs::write(directory.join("pdf-doc.ico"), ico(&pdf_images)).expect("write pdf-doc.ico");
+    }
+
     let side = usvg::Tree::from_str(&side_panel(&svg), &usvg::Options::default())
         .expect("parse side panel");
 
@@ -88,8 +110,8 @@ fn side_panel(icon: &[u8]) -> String {
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}">
   <defs>
     <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#3a37a6"/>
-      <stop offset="1" stop-color="#16153f"/>
+      <stop offset="0" stop-color="#2a1520"/>
+      <stop offset="1" stop-color="#120c10"/>
     </linearGradient>
   </defs>
   <rect width="{width}" height="{height}" fill="url(#panel)"/>

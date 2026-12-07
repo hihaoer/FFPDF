@@ -114,7 +114,12 @@ impl App {
             && now >= deadline
         {
             self.tab_overflow_close_at = None;
-            if !self.tab_overflow_hovered {
+            if !self.tab_overflow_hovered
+                && !matches!(
+                    self.context_menu,
+                    Some(ui::context_menu::ContextMenu::DocumentTitle { .. })
+                )
+            {
                 self.tab_overflow_motion
                     .retarget(0.0, crate::motion::duration::TAB_DROPDOWN_CLOSE);
             }

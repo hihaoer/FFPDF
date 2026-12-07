@@ -513,7 +513,6 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
     if !app.presenting()
         && app.tab.view_mode == ViewMode::Reader
         && app.tab.viewer.document().is_some()
-        && (app.can_navigate_back() || app.can_navigate_forward())
     {
         let nav_edge = theme::edge_for(app.chrome_style, size.width);
         layers = layers.push(
@@ -582,15 +581,16 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
         let swatch_color = crate::annotation::color::rgba_to_color(eye.preview);
         let hex = crate::annotation::color::rgba_to_hex(eye.preview);
         let ring = theme::swatch_ring(palette);
-        let preview_box = container(space().width(20).height(20)).style(move |_| container::Style {
-            background: Some(swatch_color.into()),
-            border: iced::Border {
-                color: ring,
-                width: 1.0,
-                radius: border::radius(5.0),
-            },
-            ..container::Style::default()
-        });
+        let preview_box =
+            container(space().width(20).height(20)).style(move |_| container::Style {
+                background: Some(swatch_color.into()),
+                border: iced::Border {
+                    color: ring,
+                    width: 1.0,
+                    radius: border::radius(5.0),
+                },
+                ..container::Style::default()
+            });
         let cancel_btn = button(
             text(app.language.pick("取消", "Cancel"))
                 .size(11.5)
@@ -603,10 +603,7 @@ fn view_at<'a>(app: &'a App, size: Size) -> Element<'a, Message> {
             row![
                 Icon::Pipette.view(14.0, palette.accent),
                 preview_box,
-                text(hex)
-                    .size(12)
-                    .font(strong())
-                    .color(palette.text),
+                text(hex).size(12).font(strong()).color(palette.text),
                 text(app.language.pick(
                     "移动鼠标到屏幕任意位置，左键拾取 · Esc 取消",
                     "Move cursor anywhere on screen, left-click to pick · Esc to cancel",
@@ -1071,8 +1068,8 @@ fn navigation_tool<'a>(
         palette.text
     } else {
         Color {
-            a: 0.38,
-            ..palette.faint
+            a: 0.48,
+            ..palette.muted
         }
     };
 

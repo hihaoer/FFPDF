@@ -61,6 +61,7 @@ const PAGE_NUMBER_GAP: f32 = 5.0;
 const PAGE_NUMBER_HEIGHT: f32 = 14.0;
 const ROW_GAP: f32 = 8.0;
 const OVERSCAN: usize = 3;
+const OUTLINE_OVERSCAN: usize = 12;
 const SCROLLBAR_WIDTH: f32 = 5.0;
 const SCROLLBAR_INSET: f32 = 10.0;
 const DRAG_SLACK: f32 = 6.0;
@@ -159,6 +160,8 @@ pub struct State {
     pub drop_bounds: Rectangle,
     pub tab: Tab,
     pub offset: f32,
+    /// Last scroll offset actually applied by Iced's outline `scrollable`.
+    pub outline_viewport_offset: f32,
     wheel: Option<crate::motion::WheelScroll>,
     trackpad_y: crate::motion::TrackpadElasticAxis,
     pub height: f32,
@@ -187,6 +190,7 @@ impl Default for State {
             drop_bounds: Rectangle::default(),
             tab: Tab::Pages,
             offset: 0.0,
+            outline_viewport_offset: 0.0,
             wheel: None,
             trackpad_y: crate::motion::TrackpadElasticAxis::default(),
             height: 1200.0,
@@ -228,11 +232,13 @@ impl State {
         self.outline_last_click = None;
         self.update_document(doc);
         self.offset = 0.0;
+        self.outline_viewport_offset = 0.0;
     }
 
     pub fn clear_document(&mut self) {
         self.wheel = None;
         self.offset = 0.0;
+        self.outline_viewport_offset = 0.0;
         self.page_count = 0;
         self.page_sizes.clear();
         self.expanded.clear();
@@ -272,6 +278,7 @@ impl State {
         let row_top = visible_pos as f32 * OUTLINE_ROW;
         let target = (row_top - (self.height - OUTLINE_ROW) * 0.5).clamp(0.0, maximum);
         self.offset = target;
+        self.outline_viewport_offset = target;
         iced::widget::operation::scroll_to(
             Tab::Outline.scroll_id(),
             scrollable::AbsoluteOffset {
@@ -397,6 +404,7 @@ impl State {
             self.wheel = None;
             self.tab = tab;
             self.offset = 0.0;
+            self.outline_viewport_offset = 0.0;
         }
     }
 
@@ -408,6 +416,30 @@ impl State {
         if let Some(doc) = doc {
             self.rebuild(doc);
         }
+    }
+
+    fn outline_max_scroll(&self) -> f32 {
+        (self.rows.len() as f32 * OUTLINE_ROW + 14.0 - self.height).max(0.0)
+    }
+
+    /// Expands every nested bookmark node in the outline tree.
+    pub fn expand_all_outline(&mut self, doc: &DocInfo) {
+        self.expanded = (0..doc.outline.len())
+            .filter(|&i| has_children(doc, i))
+            .collect();
+        self.rebuild(doc);
+        let maximum = self.outline_max_scroll();
+        self.offset = self.offset.clamp(0.0, maximum);
+        self.outline_viewport_offset = self.outline_viewport_offset.clamp(0.0, maximum);
+    }
+
+    /// Collapses every nested bookmark node so only top-level entries remain visible.
+    pub fn collapse_all_outline(&mut self, doc: &DocInfo) {
+        self.expanded.clear();
+        self.rebuild(doc);
+        let maximum = self.outline_max_scroll();
+        self.offset = self.offset.clamp(0.0, maximum);
+        self.outline_viewport_offset = self.outline_viewport_offset.clamp(0.0, maximum);
     }
 
     fn rebuild(&mut self, doc: &DocInfo) {
@@ -514,15 +546,26 @@ impl State {
     }
 
     pub fn wheel_by(&mut self, delta: f32, order: &PageOrder, document_order: &PageOrder) {
-        let maximum = if self.tab == Tab::Pages {
+        if self.tab == Tab::Pages {
             let layout = self.page_layout(order, document_order);
-            (layout.height - self.pages_size.height).max(0.0)
+            let maximum = (layout.height - self.pages_size.height).max(0.0);
+            self.wheel
+                .get_or_insert_with(|| crate::motion::WheelScroll::new(self.offset))
+                .push(delta, maximum);
         } else {
-            (self.rows.len() as f32 * OUTLINE_ROW + 8.0 - self.height).max(0.0)
-        };
-        self.wheel
-            .get_or_insert_with(|| crate::motion::WheelScroll::new(self.offset))
-            .push(delta, maximum);
+            let maximum = self.outline_max_scroll();
+            self.offset = self.offset.clamp(0.0, maximum);
+            self.wheel
+                .get_or_insert_with(|| crate::motion::WheelScroll::new(self.offset))
+                .push(delta, maximum);
+        }
+    }
+
+    pub fn scroll_outline_by(&mut self, delta: f32) -> Task<Message> {
+        self.wheel = None;
+        let maximum = self.outline_max_scroll();
+        self.offset = (self.offset + delta).clamp(0.0, maximum);
+        self.outline_scroll_task()
     }
 
     pub fn wheel_by_trackpad(
@@ -600,6 +643,10 @@ impl State {
         {
             self.wheel = None;
         }
+        if self.tab == Tab::Outline {
+            let maximum = self.outline_max_scroll();
+            self.offset = self.offset.clamp(0.0, maximum);
+        }
     }
 
     pub fn scroll_by(&mut self, delta: f32, order: &PageOrder, document_order: &PageOrder) {
@@ -616,8 +663,12 @@ impl State {
     }
 
     pub fn visible_rows(&self, count: usize) -> Range<usize> {
-        let first = ((self.offset / OUTLINE_ROW) as usize).saturating_sub(OVERSCAN);
-        let last = first + (self.height / OUTLINE_ROW).ceil() as usize + 2 * OVERSCAN;
+        // Cover the union of target `offset` and Iced's last applied viewport offset
+        // so asynchronous `operation::scroll_to` frames never expose top/bottom spacer gaps.
+        let min_offset = self.offset.min(self.outline_viewport_offset).max(0.0);
+        let max_offset = self.offset.max(self.outline_viewport_offset).max(0.0);
+        let first = ((min_offset / OUTLINE_ROW) as usize).saturating_sub(OUTLINE_OVERSCAN);
+        let last = ((max_offset + self.height) / OUTLINE_ROW).ceil() as usize + OUTLINE_OVERSCAN;
 
         first.min(count)..last.min(count)
     }
@@ -644,7 +695,7 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
     let body: Element<'_, Message> = match (app.tab.viewer.document(), state.tab) {
         (None, _) => empty(palette, lang.pick("尚未打开文档", "No document open")),
         (Some(doc), Tab::Outline) if doc.outline.is_empty() => column![
-            outline_add_bar(palette, lang),
+            outline_action_bar(state, palette, lang, doc),
             empty(
                 palette,
                 lang.pick("此文档没有书签", "No bookmarks in this document"),
@@ -657,7 +708,7 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
             let active = state.active_row();
 
             column![
-                outline_add_bar(palette, lang),
+                outline_action_bar(state, palette, lang, doc),
                 list(state, palette, state.rows.len(), |row| {
                     let index = state.rows[row];
                     outline_row(state, palette, lang, doc, index, active == Some(index))
@@ -672,7 +723,8 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
 
     const COLLAPSE_BTN_SIZE: f32 = 28.0;
     const COLLAPSE_GAP: f32 = 6.0;
-    let group_width = (width - 24.0 - COLLAPSE_BTN_SIZE - COLLAPSE_GAP).clamp(72.0, TAB_GROUP_WIDTH);
+    let group_width =
+        (width - 24.0 - COLLAPSE_BTN_SIZE - COLLAPSE_GAP).clamp(72.0, TAB_GROUP_WIDTH);
     let tab_width = (group_width - TAB_INSET * 2.0) / 2.0;
     let tab_height = TAB_GROUP_HEIGHT - TAB_INSET * 2.0;
     let tab = |tab: Tab, label: &'static str| {
@@ -731,12 +783,14 @@ pub fn view(app: &App, width: f32) -> Element<'_, Message> {
     let collapse_btn = crate::ui::tip(
         palette,
         crate::ui::tactile::press_bounce(
-            button(container(Icon::ChevronLeft.view(15.0, palette.muted)).center(COLLAPSE_BTN_SIZE))
-                .width(COLLAPSE_BTN_SIZE)
-                .height(COLLAPSE_BTN_SIZE)
-                .padding(0)
-                .on_press(Message::ToggleSidebar)
-                .style(move |_, status| theme::ghost_button(palette, status, false)),
+            button(
+                container(Icon::ChevronLeft.view(15.0, palette.muted)).center(COLLAPSE_BTN_SIZE),
+            )
+            .width(COLLAPSE_BTN_SIZE)
+            .height(COLLAPSE_BTN_SIZE)
+            .padding(0)
+            .on_press(Message::ToggleSidebar)
+            .style(move |_, status| theme::ghost_button(palette, status, false)),
         ),
         lang.pick("收起侧栏", "Collapse sidebar"),
         tooltip::Position::Bottom,
@@ -804,23 +858,27 @@ fn footer_bar(app: &App) -> Element<'_, Message> {
     let can_prev = doc.is_some() && current_page > 0;
     let can_next = doc.is_some() && current_page + 1 < page_count;
 
-    let footer_icon_button =
-        |icon: Icon, size: f32, btn_size: f32, tip: &'static str, msg: Option<Message>| -> Element<'_, Message> {
-            let color = if msg.is_some() {
-                palette.muted
-            } else {
-                palette.faint
-            };
-            let btn = crate::ui::tactile::press_bounce(
-                button(container(icon.view(size, color)).center(btn_size))
-                    .width(btn_size)
-                    .height(btn_size)
-                    .padding(0)
-                    .on_press_maybe(msg)
-                    .style(move |_, status| theme::ghost_button(palette, status, false)),
-            );
-            crate::ui::tip(palette, btn, tip, tooltip::Position::Top)
+    let footer_icon_button = |icon: Icon,
+                              size: f32,
+                              btn_size: f32,
+                              tip: &'static str,
+                              msg: Option<Message>|
+     -> Element<'_, Message> {
+        let color = if msg.is_some() {
+            palette.muted
+        } else {
+            palette.faint
         };
+        let btn = crate::ui::tactile::press_bounce(
+            button(container(icon.view(size, color)).center(btn_size))
+                .width(btn_size)
+                .height(btn_size)
+                .padding(0)
+                .on_press_maybe(msg)
+                .style(move |_, status| theme::ghost_button(palette, status, false)),
+        );
+        crate::ui::tip(palette, btn, tip, tooltip::Position::Top)
+    };
 
     let insert_btn = footer_icon_button(
         Icon::CirclePlus,
@@ -1220,35 +1278,88 @@ fn list<'a>(
     .height(Fill)
     .style(move |_, status| theme::scroller(palette, status))
     .into();
-    let maximum = (count as f32 * OUTLINE_ROW + 8.0 - state.height).max(0.0);
-    super::wheel_gate::wrap(content, state.offset.clamp(0.0, maximum) - state.offset)
+    super::wheel_gate::wrap(content, 0.0)
 }
 
-fn outline_add_bar<'a>(palette: Palette, lang: crate::i18n::Language) -> Element<'a, Message> {
-    let btn = button(
-        row![
-            Icon::BookmarkPlus.view(14.0, palette.accent),
-            text(lang.pick("添加当前页书签", "Add Current Page Bookmark"))
-                .size(theme::TEXT_SMALL)
-                .color(palette.text),
-        ]
-        .spacing(6)
-        .align_y(Center),
-    )
-    .padding([6, 10])
-    .width(Fill)
-    .on_press(Message::AddCurrentPageOutline)
-    .style(move |_, status| theme::ghost_button(palette, status, false));
+fn has_expandable_outline(doc: &DocInfo) -> bool {
+    (0..doc.outline.len()).any(|i| has_children(doc, i))
+}
 
-    container(btn)
-        .width(Fill)
-        .padding(Padding {
-            top: 4.0,
-            right: 10.0,
-            bottom: 4.0,
-            left: 10.0,
-        })
-        .into()
+fn any_outline_expanded(state: &State, doc: &DocInfo) -> bool {
+    (0..doc.outline.len()).any(|i| has_children(doc, i) && state.expanded.contains(&i))
+}
+
+fn outline_action_bar<'a>(
+    state: &State,
+    palette: Palette,
+    lang: crate::i18n::Language,
+    doc: &DocInfo,
+) -> Element<'a, Message> {
+    let enabled = has_expandable_outline(doc);
+    let expanded = enabled && any_outline_expanded(state, doc);
+    let (icon, label, msg) = if expanded {
+        (
+            Icon::ChevronUp,
+            lang.pick("收起书签", "Collapse Bookmarks"),
+            Message::CollapseAllOutline,
+        )
+    } else {
+        (
+            Icon::ChevronDown,
+            lang.pick("展开书签", "Expand Bookmarks"),
+            Message::ExpandAllOutline,
+        )
+    };
+    let icon_color = if enabled {
+        palette.muted
+    } else {
+        palette.faint
+    };
+    let text_color = if enabled { palette.text } else { palette.faint };
+
+    let toggle_btn = crate::ui::tactile::press_bounce(
+        button(
+            row![
+                icon.view(14.0, icon_color),
+                text(label).size(theme::TEXT_SMALL).color(text_color),
+            ]
+            .spacing(6)
+            .align_y(Center),
+        )
+        .padding([5, 8])
+        .on_press_maybe(enabled.then_some(msg))
+        .style(move |_, status| theme::ghost_button(palette, status, false)),
+    );
+
+    const ADD_BTN_SIZE: f32 = 28.0;
+    let add_btn = crate::ui::tip(
+        palette,
+        crate::ui::tactile::press_bounce(
+            button(container(Icon::BookmarkPlus.view(15.0, palette.accent)).center(ADD_BTN_SIZE))
+                .width(ADD_BTN_SIZE)
+                .height(ADD_BTN_SIZE)
+                .padding(0)
+                .on_press(Message::AddCurrentPageOutline)
+                .style(move |_, status| theme::ghost_button(palette, status, false)),
+        ),
+        lang.pick("添加当前页书签", "Add Current Page Bookmark"),
+        tooltip::Position::Bottom,
+    );
+
+    container(
+        row![toggle_btn, space().width(Fill), add_btn]
+            .spacing(6)
+            .width(Fill)
+            .align_y(Center),
+    )
+    .width(Fill)
+    .padding(Padding {
+        top: 4.0,
+        right: 10.0,
+        bottom: 4.0,
+        left: 10.0,
+    })
+    .into()
 }
 
 fn outline_row<'a>(
@@ -1337,9 +1448,7 @@ fn outline_row<'a>(
         tooltip::Position::Left,
     );
 
-    let dragging_here = state
-        .outline_drag
-        .is_some_and(|(from, _)| from == index);
+    let dragging_here = state.outline_drag.is_some_and(|(from, _)| from == index);
     let drop_line = state.outline_drag.and_then(|(from, hover)| {
         if hover == index && from != index {
             Some(if from < index {
@@ -1434,6 +1543,18 @@ impl Widget<Message, iced::Theme, iced::Renderer> for OutlineRowInteractive<'_> 
         self.content
             .as_widget_mut()
             .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn widget::Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
     }
 
     fn update(

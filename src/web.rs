@@ -5,6 +5,70 @@
 //! web page. Only web pages and mail addresses get through, and only in a
 //! form that cannot be read as anything more.
 
+/// Reveals `path` in the system file manager (selecting the file when supported).
+pub fn open_file_location(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+
+        let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let clean = strip_verbatim_prefix(&resolved.to_string_lossy());
+        let target = std::path::Path::new(&clean);
+        if target.exists() {
+            std::process::Command::new("explorer.exe")
+                .raw_arg(format!("/select,\"{clean}\""))
+                .spawn()?;
+            return Ok(());
+        }
+        if let Some(parent) = target.parent().filter(|p| p.exists()) {
+            std::process::Command::new("explorer.exe")
+                .arg(parent)
+                .spawn()?;
+            return Ok(());
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            crate::i18n::pick("文件或所在目录不存在", "File or folder does not exist"),
+        ))
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if path.exists() {
+            std::process::Command::new("open")
+                .arg("-R")
+                .arg(path)
+                .spawn()?;
+            return Ok(());
+        }
+        if let Some(parent) = path.parent().filter(|p| p.exists()) {
+            std::process::Command::new("open").arg(parent).spawn()?;
+            return Ok(());
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            crate::i18n::pick("文件或所在目录不存在", "File or folder does not exist"),
+        ))
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let dir = if path.is_dir() {
+            Some(path)
+        } else {
+            path.parent()
+        };
+        if let Some(parent) = dir.filter(|p| p.exists()) {
+            std::process::Command::new("xdg-open").arg(parent).spawn()?;
+            return Ok(());
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            crate::i18n::pick("文件或所在目录不存在", "File or folder does not exist"),
+        ))
+    }
+}
+
 /// Explicit settings action; never reachable through a PDF hyperlink.
 #[cfg(windows)]
 pub fn default_pdf() -> std::io::Result<()> {

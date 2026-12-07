@@ -163,6 +163,8 @@ pub struct Viewer {
     received: u64,
     /// When `true`, plain wheel zooms at cursor and `Ctrl/Cmd + wheel` scrolls.
     wheel_zoom_default: bool,
+    /// When `true`, wheel/trackpad scrolling and page jumps use spring/smooth easing.
+    smooth_scroll: bool,
 }
 
 impl Default for Viewer {
@@ -202,6 +204,7 @@ impl Default for Viewer {
             needed: 0,
             received: 0,
             wheel_zoom_default: false,
+            smooth_scroll: true,
         }
     }
 }
@@ -218,6 +221,21 @@ impl Viewer {
 
     pub fn set_wheel_zoom_default(&mut self, zoom_default: bool) {
         self.wheel_zoom_default = zoom_default;
+    }
+
+    pub fn smooth_scroll(&self) -> bool {
+        self.smooth_scroll
+    }
+
+    pub fn set_smooth_scroll(&mut self, smooth: bool) {
+        self.smooth_scroll = smooth;
+        if !smooth {
+            self.wheel = None;
+            self.page_scroll = None;
+            self.trackpad_x.reset();
+            self.trackpad_y.reset();
+            self.clamp();
+        }
     }
 
     /// Drops rendered page tiles so the next sync re-renders them (e.g. after
