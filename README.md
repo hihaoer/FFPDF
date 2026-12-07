@@ -20,8 +20,8 @@
 FFPDF 基于 Rust、[PDFium](https://pdfium.googlesource.com/pdfium/) 与 [Iced](https://iced.rs) 构建，专注于**极速阅读、文档页面编辑、原生矢量标注与编辑批注**，提供清爽无打扰的桌面体验。本地运行，零广告，MIT 开源。
 
 <p align="center">
-  <img src="site/assets/ffpdf-light.png" alt="FFPDF 亮色界面" width="49%">
-  <img src="site/assets/ffpdf-dark.png" alt="FFPDF 深色界面" width="49%">
+  <img src="docs/assets/ffpdf-light.png" alt="FFPDF 亮色界面" width="49%">
+  <img src="docs/assets/ffpdf-dark.png" alt="FFPDF 深色界面" width="49%">
 </p>
 
 ## 核心特性

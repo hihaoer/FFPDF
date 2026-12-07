@@ -20,8 +20,8 @@
 FFPDF is built with Rust, [PDFium](https://pdfium.googlesource.com/pdfium/), and [Iced](https://iced.rs) — designed for **fast reading, clean page editing, lossless native PDF vector annotations &amp; notes, and a distraction-free desktop experience**. Local-first, zero ads, MIT licensed.
 
 <p align="center">
-  <img src="site/assets/ffpdf-light.png" alt="FFPDF Light Theme" width="49%">
-  <img src="site/assets/ffpdf-dark.png" alt="FFPDF Dark Theme" width="49%">
+  <img src="docs/assets/ffpdf-light.png" alt="FFPDF Light Theme" width="49%">
+  <img src="docs/assets/ffpdf-dark.png" alt="FFPDF Dark Theme" width="49%">
 </p>
 
 ## Highlights

@@ -4,9 +4,9 @@
 /dist
 
 # Local collaboration records include workstation paths and private benchmark sources.
-/docs/WORKING_MEMORY.yaml
-/docs/PERFORMANCE.md
-/docs/UPSTREAM_ANALYSIS.md
+/design-docs/WORKING_MEMORY.yaml
+/design-docs/PERFORMANCE.md
+/design-docs/UPSTREAM_ANALYSIS.md
 
 # OS metadata
 .DS_Store
