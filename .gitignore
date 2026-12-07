@@ -3,10 +3,8 @@
 /vendor/pdfium
 /dist
 
-# Local collaboration records include workstation paths and private benchmark sources.
-/design-docs/WORKING_MEMORY.yaml
-/design-docs/PERFORMANCE.md
-/design-docs/UPSTREAM_ANALYSIS.md
+# Local design/development notes and private records (kept locally only).
+/design-docs/
 
 # OS metadata
 .DS_Store
@@ -14,6 +12,5 @@
 Thumbs.db
 desktop.ini
 
-# Serena LSP cache and local runtime files (keep project.yml)
-/.serena/*
-!/.serena/project.yml
+# Serena local LSP cache and config
+/.serena/
